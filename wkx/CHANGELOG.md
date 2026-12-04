@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- Added remote Identify Device (`POST /api/v1/devices/{id}/identify`) and a Device Inspector button to blink a device's physical programming LED (`PID_PROGMODE`) for easier hardware identification.
+
 ## 0.1.3
 
 - Hardened KNX management reads against intermittent bus timeouts by sending management frames with KNX System priority, retrying negative `L_Data.con` confirms, re-sending `T_Connect` before `seq=0` retries, and serializing live management sessions per gateway.

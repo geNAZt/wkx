@@ -8,6 +8,7 @@ import type {
   DcaSessionInfo,
   DeviceDcaInfo,
   DeviceDescriptorProbeResponse,
+  DeviceIdentifyResponse,
   DeviceInfoResponse,
   DeviceDiffResponse,
   DeviceLinkRecord,
@@ -411,6 +412,20 @@ export function readDeviceLive(
     {
       method: 'POST',
       body: JSON.stringify({ gateway }),
+    },
+  );
+}
+
+export function identifyDevice(
+  deviceId: string,
+  gateway?: string,
+  blinks = 5,
+): Promise<DeviceIdentifyResponse> {
+  return requestJson<DeviceIdentifyResponse>(
+    `/api/v1/devices/${encodeURIComponent(deviceId)}/identify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ gateway, blinks }),
     },
   );
 }

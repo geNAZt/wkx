@@ -28,8 +28,8 @@ use wkx_db::{
 use wkx_knx::{
     Apdu, BusTelegram, CemiDestination, CemiFrame, CemiMessageCode, DiscoveredGateway,
     GroupAddress, IndividualAddress, KnxBus, KnxError, ManagementSession, OBJ_ADDR_TABLE,
-    OBJ_APP_PROGRAM, OBJ_ASSOC_TABLE, PID_TABLE_REFERENCE, Tpci, TunnelingCheckResult,
-    TunnelingClient, decode_npdu, encode_group_write_npdu, encode_npdu,
+    OBJ_APP_PROGRAM, OBJ_ASSOC_TABLE, OBJ_DEVICE, PID_PROGMODE, PID_TABLE_REFERENCE, Tpci,
+    TunnelingCheckResult, TunnelingClient, decode_npdu, encode_group_write_npdu, encode_npdu,
 };
 
 use crate::commissioning::{
@@ -168,6 +168,20 @@ pub struct DeviceDescriptorProbeResponse {
 #[derive(Debug, Default, Deserialize)]
 pub struct DeviceLiveReadRequest {
     pub gateway: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct IdentifyDeviceRequest {
+    pub gateway: Option<String>,
+    pub blinks: Option<u8>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeviceIdentifyResponse {
+    pub device_id: String,
+    pub individual_address: String,
+    pub mask_version: String,
+    pub blinks_completed: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -1161,6 +1175,100 @@ pub async fn read_device_descriptor(
         actual_mask_version: actual_mask,
         expected_mask_version: expected_mask,
         matches,
+    }))
+}
+
+pub async fn identify_device(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    Json(req): Json<IdentifyDeviceRequest>,
+) -> Result<Json<DeviceIdentifyResponse>, ApiError> {
+    let gateway = resolve_gateway(&state, req.gateway.as_deref()).await?;
+    let device = state
+        .db
+        .get_device(&device_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("device '{device_id}' not found")))?;
+
+    let pa: IndividualAddress = device
+        .individual_address
+        .parse()
+        .map_err(|e| ApiError::bad_request(format!("invalid device individual address: {e}")))?;
+
+    let blinks = req.blinks.unwrap_or(5).clamp(1, 10);
+    let wait = Duration::from_secs(3);
+    let blink_interval = Duration::from_millis(450);
+
+    let mgmt_guard = state.lock_gateway_mgmt(gateway).await;
+    let client = TunnelingClient::connect(gateway, wait)
+        .await
+        .map_err(|e| match e {
+            KnxError::Timeout => ApiError::gateway_timeout(format!(
+                "Gateway {gateway} did not respond (KNXnet/IP request timed out)"
+            )),
+            other => ApiError::from(other),
+        })?;
+
+    let mut session = match ManagementSession::connect(&client, pa, wait).await {
+        Ok(session) => session,
+        Err(err) => {
+            let _ = client.disconnect().await;
+            drop(mgmt_guard);
+            return Err(match err {
+                KnxError::Timeout => ApiError::gateway_timeout(format!(
+                    "Device {pa} did not respond via {gateway} (KNXnet/IP request timed out)"
+                )),
+                other => ApiError::from(other),
+            });
+        }
+    };
+
+    let mut led_on = false;
+    let identify_res: Result<String, KnxError> = async {
+        let mask_version = session.read_device_descriptor().await?;
+        for idx in 0..blinks {
+            session
+                .write_property(OBJ_DEVICE, PID_PROGMODE, 1, 1, vec![0x01])
+                .await?;
+            led_on = true;
+            tokio::time::sleep(blink_interval).await;
+            session
+                .write_property(OBJ_DEVICE, PID_PROGMODE, 1, 1, vec![0x00])
+                .await?;
+            led_on = false;
+            if idx + 1 < blinks {
+                tokio::time::sleep(blink_interval).await;
+            }
+        }
+        Ok(mask_version.to_string())
+    }
+    .await;
+
+    if identify_res.is_err() && led_on {
+        let _ = session
+            .write_property(OBJ_DEVICE, PID_PROGMODE, 1, 1, vec![0x00])
+            .await;
+    }
+
+    let _ = session.disconnect().await;
+    let _ = client.disconnect().await;
+    drop(mgmt_guard);
+
+    let mask_version = match identify_res {
+        Ok(mask) => mask,
+        Err(KnxError::Timeout) => {
+            return Err(ApiError::gateway_timeout(format!(
+                "Device {pa} did not respond via {gateway} (KNXnet/IP request timed out)"
+            )));
+        }
+        Err(other) => return Err(ApiError::from(other)),
+    };
+
+    Ok(Json(DeviceIdentifyResponse {
+        device_id,
+        individual_address: pa.to_string(),
+        mask_version,
+        blinks_completed: blinks,
     }))
 }
 

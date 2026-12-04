@@ -355,6 +355,13 @@ export interface DeviceDescriptorProbeResponse {
   matches: boolean | null;
 }
 
+export interface DeviceIdentifyResponse {
+  device_id: string;
+  individual_address: string;
+  mask_version: string;
+  blinks_completed: number;
+}
+
 export interface DeviceLiveReadResponse {
   device_id: string;
   individual_address: string;

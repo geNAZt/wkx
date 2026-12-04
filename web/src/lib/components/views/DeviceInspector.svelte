@@ -8,6 +8,7 @@
     getDeviceDiff,
     getDeviceSchema,
     getLatestGroupValues,
+    identifyDevice,
     listDeviceLinks,
     patchDeviceParameters,
     readDeviceLive,
@@ -87,6 +88,7 @@
   let dcaInfo = $state.raw<DeviceDcaInfo | null>(null);
   let dcaPopupBlocked = $state(false);
   let readingLive = $state(false);
+  let identifying = $state(false);
   let deletingDevice = $state(false);
   let liveSyncStatus = $state<'idle' | 'synced' | 'offline'>('idle');
   let liveSyncError = $state<string | null>(null);
@@ -121,6 +123,7 @@
     dcaInfo = null;
     dcaPopupBlocked = false;
     readingLive = false;
+    identifying = false;
     deletingDevice = false;
     liveSyncStatus = 'idle';
     liveSyncError = null;
@@ -313,6 +316,26 @@
       if (!confirmed) return;
     }
     await syncFromDevice(device.id, { force: true, showNotice: true });
+  }
+
+  async function handleIdentifyDevice() {
+    if (identifying || readingLive || !configuredGateway) return;
+    const deviceId = device.id;
+    identifying = true;
+    error = null;
+    notice = null;
+    try {
+      const res = await identifyDevice(deviceId, configuredGateway, 5);
+      if (device.id !== deviceId) return;
+      notice = `Blinked programming LED on ${res.individual_address} (${res.blinks_completed}x).`;
+    } catch (err) {
+      if (device.id !== deviceId) return;
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (device.id === deviceId) {
+        identifying = false;
+      }
+    }
   }
 
   async function refreshDcaInfo(deviceId: string) {
@@ -733,6 +756,20 @@
           onclick={() => void openCommission('pa')}
         >
           <Icon name="radio" size={15} />
+        </button>
+
+        <button
+          type="button"
+          class="icon-action-btn"
+          class:is-identifying={identifying}
+          disabled={identifying || readingLive || !configuredGateway}
+          aria-label="Identify Device (Blink Programming LED)"
+          data-tooltip={identifying
+            ? 'Blinking programming LED...'
+            : 'Identify Device (Blink Programming LED)'}
+          onclick={() => void handleIdentifyDevice()}
+        >
+          <Icon name="lightbulb" size={15} />
         </button>
 
         <button
@@ -1503,6 +1540,12 @@
     background: rgba(239, 68, 68, 0.22);
     border-color: var(--red);
     color: var(--red-text);
+  }
+
+  .icon-action-btn.is-identifying {
+    background: var(--amber-dim);
+    border-color: var(--amber-border);
+    color: var(--amber-text);
   }
 
   .icon-action-btn-danger:hover:not(:disabled),

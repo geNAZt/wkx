@@ -33,7 +33,8 @@
     | 'arrow-right'
     | 'copy'
     | 'maximize'
-    | 'map';
+    | 'map'
+    | 'lightbulb';
 
   interface Props {
     name: IconName;
@@ -171,5 +172,9 @@
     <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
     <line x1="9" y1="3" x2="9" y2="18" />
     <line x1="15" y1="6" x2="15" y2="21" />
+  {:else if name === 'lightbulb'}
+    <path d="M9 18h6" />
+    <path d="M10 22h4" />
+    <path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" />
   {/if}
 </svg>

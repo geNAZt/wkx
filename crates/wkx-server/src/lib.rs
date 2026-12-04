@@ -264,6 +264,7 @@ pub fn build_router(state: AppState) -> Router {
             post(api::read_device_descriptor),
         )
         .route("/devices/{id}/read-live", post(api::read_device_live))
+        .route("/devices/{id}/identify", post(api::identify_device))
         .route("/devices/{id}/dca", get(dca::get_device_dca_info))
         .route("/devices/{id}/dca/session", post(dca::create_dca_session))
         .route(
