@@ -1,0 +1,143 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-canvas: #111216;
+  --bg-panel: #17191f;
+  --bg-elevated: #1e2128;
+  --bg-recessed: #13151a;
+  --bg-hover: #242832;
+  --bg-active: #2a2f3b;
+  --bg-overlay: rgba(9, 10, 14, 0.72);
+  --bg-sticky: rgba(23, 25, 31, 0.9);
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --text-inverse: #ffffff;
+
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-gradient: linear-gradient(180deg, #6b6ff7 0%, #585bf0 100%);
+  --accent-text: #818cf8;
+  --accent-dim: rgba(99, 102, 241, 0.15);
+  --accent-border: rgba(99, 102, 241, 0.34);
+  --accent-glow: none;
+
+  --green: #22c55e;
+  --green-text: #4ade80;
+  --green-dim: rgba(34, 197, 94, 0.12);
+  --green-border: rgba(34, 197, 94, 0.28);
+
+  --amber: #f59e0b;
+  --amber-text: #fbbf24;
+  --amber-dim: rgba(245, 158, 11, 0.13);
+  --amber-border: rgba(245, 158, 11, 0.3);
+  --amber-glow: none;
+
+  --red: #ef4444;
+  --red-text: #f87171;
+  --red-dim: rgba(239, 68, 68, 0.13);
+  --red-border: rgba(239, 68, 68, 0.3);
+  --red-glow: none;
+
+  --cyan: #3b82f6;
+  --cyan-text: #60a5fa;
+  --cyan-dim: rgba(59, 130, 246, 0.14);
+  --cyan-border: rgba(59, 130, 246, 0.3);
+  --cyan-glow: none;
+
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.22), 0 6px 20px rgba(0, 0, 0, 0.18);
+  --shadow-elevated: 0 8px 28px rgba(0, 0, 0, 0.34);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.56);
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+
+  --topbar-height: 56px;
+  --sidebar-width: 240px;
+  --sidebar-rail-width: 62px;
+  --drawer-bar-height: 38px;
+
+  --z-header: 20;
+  --z-drawer: 30;
+  --z-modal: 50;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-canvas: #f6f7f9;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f1f3f6;
+  --bg-recessed: #f8f9fb;
+  --bg-hover: #eef1f6;
+  --bg-active: #e5e9f0;
+  --bg-overlay: rgba(15, 23, 42, 0.36);
+  --bg-sticky: rgba(255, 255, 255, 0.92);
+
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-default: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.19);
+
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --text-inverse: #ffffff;
+
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-gradient: linear-gradient(180deg, #5b53f0 0%, #4f46e5 100%);
+  --accent-text: #4f46e5;
+  --accent-dim: rgba(79, 70, 229, 0.1);
+  --accent-border: rgba(79, 70, 229, 0.28);
+  --accent-glow: none;
+
+  --green: #16a34a;
+  --green-text: #15803d;
+  --green-dim: rgba(22, 163, 74, 0.1);
+  --green-border: rgba(22, 163, 74, 0.26);
+
+  --amber: #d97706;
+  --amber-text: #b45309;
+  --amber-dim: rgba(217, 119, 6, 0.1);
+  --amber-border: rgba(217, 119, 6, 0.28);
+  --amber-glow: none;
+
+  --red: #dc2626;
+  --red-text: #b91c1c;
+  --red-dim: rgba(220, 38, 38, 0.09);
+  --red-border: rgba(220, 38, 38, 0.28);
+  --red-glow: none;
+
+  --cyan: #2563eb;
+  --cyan-text: #1d4ed8;
+  --cyan-dim: rgba(37, 99, 235, 0.1);
+  --cyan-border: rgba(37, 99, 235, 0.26);
+  --cyan-glow: none;
+
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --inset-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 14px rgba(15, 23, 42, 0.04);
+  --shadow-elevated: 0 8px 24px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.16);
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%234b5563' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>Knx.Ets.Sdk.AddIns.AddInViews</AssemblyName>
+    <Version>5.7.554.37315</Version>
+    <AssemblyVersion>5.7.554.37315</AssemblyVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Knx.Ets.Sdk\Knx.Ets.Sdk.csproj" />
+    <ProjectReference Include="..\PresentationFramework\PresentationFramework.csproj" />
+    <ProjectReference Include="..\System.AddIn\System.AddIn.csproj" />
+  </ItemGroup>
+</Project>

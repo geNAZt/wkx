@@ -1,0 +1,26 @@
+# Local research artifacts (ETS installer, Wireshark captures, proprietary samples)
+research/
+
+# Rust build artifacts
+/target/
+
+# Frontend dependencies and compiled assets
+web/node_modules/
+web/dist/
+
+# SQLite databases
+*.db
+*.db-shm
+*.db-wal
+
+# Environment files
+.env
+.env.*
+
+# macOS metadata
+.DS_Store
+
+# .NET DCA host build artifacts
+dca-host/**/bin/
+dca-host/**/obj/
+tempLib/

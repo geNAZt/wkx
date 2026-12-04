@@ -1,0 +1,16 @@
+# name=SCN-DA641.04 Emulated Device
+# pa=1.1.77
+# mask=07B0
+# manufacturer=0083
+# program_version=0083015540
+# serial=008300000001
+# hardware_type=008301554000
+# order_info=53434E2D444136343100
+# programming_mode=false
+# prop 1:5=01
+# prop 2:5=01
+# prop 3:5=01
+# prop 3:6=01
+# prop 6:212=000000000000
+# prop 6:218=010000
+0000: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

@@ -1,0 +1,53 @@
+version: "0.5"
+
+# process-compose reserves port 8080 for its own API server by default, so
+# wkx-server defaults to 127.0.0.1:8081. Override via WKX_BIND / WKX_DB env vars.
+processes:
+  wkx-server:
+    command: "./target/release/wkx --bind ${WKX_BIND:-127.0.0.1:8081} --db ${WKX_DB:-./wkx.db}"
+    watch:
+      paths:
+        - path: "./target/release/wkx"
+      debounce: 1s
+      cascade: true
+    readiness_probe:
+      exec:
+        command: "curl -sf http://${WKX_BIND:-127.0.0.1:8081}/api/v1/health > /dev/null"
+      initial_delay_seconds: 1
+      period_seconds: 1
+      timeout_seconds: 2
+      failure_threshold: 25
+    shutdown:
+      signal: 15
+      timeout_seconds: 5
+
+  dca-host:
+    command: "dotnet run --no-build --project dca-host/Wkx.DcaHost -- --server http://${WKX_BIND:-127.0.0.1:8081}"
+    watch:
+      paths:
+        - path: "./dca-host/Wkx.DcaHost/bin/Debug/net11.0"
+      debounce: 2s
+    depends_on:
+      wkx-server:
+        condition: process_healthy
+    availability:
+      restart: on_failure
+      backoff_seconds: 2
+      max_restarts: 5
+    shutdown:
+      signal: 15
+      timeout_seconds: 5
+
+  knx-emu:
+    command: "./target/release/wkx-emu --bind ${WKX_EMU_BIND:-127.0.0.1:13671} --device ${WKX_EMU_DEVICE:-./fixtures/emulated/scn-da641-04.hex,./fixtures/emulated/be-gt20x-02.hex}"
+    watch:
+      paths:
+        - path: "./target/release/wkx-emu"
+      debounce: 1s
+    availability:
+      restart: on_failure
+      backoff_seconds: 2
+      max_restarts: 5
+    shutdown:
+      signal: 15
+      timeout_seconds: 5

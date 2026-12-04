@@ -1,0 +1,29 @@
+name: "wkx — KNX Engineering & Commissioning"
+version: "0.1.0"
+slug: "wkx"
+description: "Self-hosted KNX engineering, parameter editing, DCA runtime, and commissioning UI"
+url: "https://github.com/geNAZt/wkx"
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 8099
+panel_icon: "mdi:chip"
+panel_title: "wkx KNX"
+map:
+  - share:rw
+options:
+  knx_gateway: ""
+  enable_dca_host: true
+  log_level: "info"
+  port: 8099
+schema:
+  knx_gateway: "str?"
+  enable_dca_host: "bool"
+  log_level: "list(trace|debug|info|warn|error)"
+  port: "port"
+image: "ghcr.io/genazt/wkx-addon-{arch}"

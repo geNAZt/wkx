@@ -1,0 +1,12 @@
+.git/
+.DS_Store
+target/
+web/node_modules/
+web/dist/
+research/
+tempLib/
+wkx.db
+wkx.db-shm
+wkx.db-wal
+dca-host/**/bin/
+dca-host/**/obj/

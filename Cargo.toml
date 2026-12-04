@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wkx-knx",
+    "crates/wkx-catalog",
+    "crates/wkx-compiler",
+    "crates/wkx-db",
+    "crates/wkx-server",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+mime_guess = "2"
+quick-xml = "0.37"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }

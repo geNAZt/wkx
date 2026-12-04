@@ -1,0 +1,13 @@
+configuration:
+  knx_gateway:
+    name: KNXnet/IP Gateway
+    description: Optional default KNXnet/IP router or tunneling interface endpoint (for example 192.168.1.10:3671). Leave empty to discover gateways via multicast or configure one in the web UI.
+  enable_dca_host:
+    name: Enable DCA Host Sidecar
+    description: Start the .NET DCA runtime sidecar alongside wkx so imported ETS Device Configuration Apps (.etsapp) can run inside the browser UI.
+  log_level:
+    name: Log Level
+    description: Server tracing verbosity (trace, debug, info, warn, error).
+  port:
+    name: HTTP / Ingress Port
+    description: Port exposed inside host_network for Home Assistant Ingress and optional direct API access (default 8099).

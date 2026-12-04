@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>Knx.Ets.Sdk</AssemblyName>
+    <Version>5.7.554.37315</Version>
+    <AssemblyVersion>5.7.554.37315</AssemblyVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Knx.Ets.Common.Types\Knx.Ets.Common.Types.csproj" />
+    <ProjectReference Include="..\..\Wkx.EtsShim\Wkx.EtsShim.csproj" />
+  </ItemGroup>
+</Project>

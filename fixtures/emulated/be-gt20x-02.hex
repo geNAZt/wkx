@@ -1,0 +1,16 @@
+# name=BE-GT20x.02 Emulated Device
+# pa=1.1.78
+# mask=0705
+# manufacturer=0083
+# program_version=0083018B31
+# serial=008300000002
+# hardware_type=0083018B3100
+# order_info=42452D47543230780000
+# programming_mode=false
+# prop 1:5=01
+# prop 2:5=01
+# prop 3:5=01
+# prop 3:6=01
+# prop 5:150=0000000000000000
+# prop 5:153=00
+0000: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

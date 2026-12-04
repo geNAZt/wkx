@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wkx.UiShim\Wkx.UiShim.csproj" />
+    <ProjectReference Include="..\Wkx.EtsShim\Wkx.EtsShim.csproj" />
+
+    <!-- Build clean-room host shim assemblies without loading them into Default ALC -->
+    <ProjectReference Include="..\shims\System.AddIn\System.AddIn.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\System.Configuration.ConfigurationManager\System.Configuration.ConfigurationManager.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\WindowsBase\WindowsBase.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\System.Xaml\System.Xaml.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\PresentationCore\PresentationCore.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\PresentationFramework\PresentationFramework.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\System.Windows.Forms\System.Windows.Forms.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\Knx.Ets.Common.Types\Knx.Ets.Common.Types.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\Knx.Ets.Sdk\Knx.Ets.Sdk.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\Knx.Ets.Sdk.AddIns.AddInViews\Knx.Ets.Sdk.AddIns.AddInViews.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\shims\Microsoft.Win32.Registry\Microsoft.Win32.Registry.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyDcaShims" AfterTargets="Build">
+    <ItemGroup>
+      <DcaShimDll Include="..\shims\System.AddIn\bin\$(Configuration)\$(TargetFramework)\System.AddIn.dll" />
+      <DcaShimDll Include="..\shims\System.Configuration.ConfigurationManager\bin\$(Configuration)\$(TargetFramework)\System.Configuration.ConfigurationManager.dll" />
+      <DcaShimDll Include="..\shims\WindowsBase\bin\$(Configuration)\$(TargetFramework)\WindowsBase.dll" />
+      <DcaShimDll Include="..\shims\System.Xaml\bin\$(Configuration)\$(TargetFramework)\System.Xaml.dll" />
+      <DcaShimDll Include="..\shims\PresentationCore\bin\$(Configuration)\$(TargetFramework)\PresentationCore.dll" />
+      <DcaShimDll Include="..\shims\PresentationFramework\bin\$(Configuration)\$(TargetFramework)\PresentationFramework.dll" />
+      <DcaShimDll Include="..\shims\System.Windows.Forms\bin\$(Configuration)\$(TargetFramework)\System.Windows.Forms.dll" />
+      <DcaShimDll Include="..\shims\Knx.Ets.Common.Types\bin\$(Configuration)\$(TargetFramework)\Knx.Ets.Common.Types.dll" />
+      <DcaShimDll Include="..\shims\Knx.Ets.Sdk\bin\$(Configuration)\$(TargetFramework)\Knx.Ets.Sdk.dll" />
+      <DcaShimDll Include="..\shims\Knx.Ets.Sdk.AddIns.AddInViews\bin\$(Configuration)\$(TargetFramework)\Knx.Ets.Sdk.AddIns.AddInViews.dll" />
+      <DcaShimDll Include="..\shims\Microsoft.Win32.Registry\bin\$(Configuration)\$(TargetFramework)\Microsoft.Win32.Registry.dll" />
+    </ItemGroup>
+    <MakeDir Directories="$(OutDir)shims" />
+    <Copy SourceFiles="@(DcaShimDll)" DestinationFolder="$(OutDir)shims" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
