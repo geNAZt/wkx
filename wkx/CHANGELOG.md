@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Reading a device from the bus or completing a commissioning job now immediately refreshes the device's `Synced` status in the UI.
+
 ## 0.1.1
 
 - Online Catalog now filters by active project devices by default and matches exact/wildcard order codes as well as shared family/series `.knxprod` packages.

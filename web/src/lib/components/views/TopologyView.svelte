@@ -287,6 +287,7 @@
         {onOpenGatewayWizard}
         {onCommissionStarted}
         {onGroupAddressesChanged}
+        {onTopologyChanged}
         onDeviceDeleted={(deletedId) => {
           if (selectedDeviceId === deletedId) {
             onSelectDevice(null);

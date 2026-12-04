@@ -48,6 +48,7 @@
     onOpenGatewayWizard: () => void;
     onCommissionStarted: (job: CommissioningJob) => void;
     onGroupAddressesChanged?: () => void;
+    onTopologyChanged?: () => void;
     onDeviceDeleted?: (deviceId: string) => void;
   }
 
@@ -63,6 +64,7 @@
     onOpenGatewayWizard,
     onCommissionStarted,
     onGroupAddressesChanged = undefined,
+    onTopologyChanged = undefined,
     onDeviceDeleted = undefined,
   }: Props = $props();
 
@@ -104,8 +106,15 @@
     objectSize: string | null;
   } | null>(null);
 
+  const currentDeviceId = $derived(device.id);
+  let loadedDeviceId: string | null = null;
+  let lastSyncedJobId: number | null = null;
+
   $effect(() => {
-    const devId = device.id;
+    const devId = currentDeviceId;
+    if (devId === loadedDeviceId) return;
+    loadedDeviceId = devId;
+    lastSyncedJobId = null;
     subtab = 'parameters';
     dirtyValues = {};
     deviceDiff = null;
@@ -280,6 +289,7 @@
       }
       void refreshDiff(deviceId);
       onGroupAddressesChanged?.();
+      onTopologyChanged?.();
     } catch (err) {
       if (device.id !== deviceId) return;
       liveSyncStatus = 'offline';
@@ -354,12 +364,6 @@
       device.individual_address,
   );
 
-  const isSynced = $derived(
-    device.application_program_loaded &&
-      device.communication_part_loaded &&
-      device.parameters_loaded,
-  );
-
   const dirtyCount = $derived(Object.keys(dirtyValues).length);
 
   const savedDiffCount = $derived.by(() => {
@@ -372,15 +376,24 @@
 
   const pendingChangesCount = $derived(dirtyCount + savedDiffCount);
 
+  const isSynced = $derived(
+    device.application_program_loaded &&
+      device.communication_part_loaded &&
+      device.parameters_loaded &&
+      pendingChangesCount === 0,
+  );
+
   const lastCompletedJobId = $derived(
     jobs.find((j) => j.device_id === device.id && j.status === 'completed')?.id ?? null,
   );
 
   $effect(() => {
     const completedId = lastCompletedJobId;
-    const devId = device.id;
-    if (completedId !== null) {
+    const devId = currentDeviceId;
+    if (completedId !== null && completedId !== lastSyncedJobId) {
+      lastSyncedJobId = completedId;
       void refreshDiff(devId);
+      onTopologyChanged?.();
     }
   });
 
