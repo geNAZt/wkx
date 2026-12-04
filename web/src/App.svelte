@@ -463,6 +463,7 @@
       {:else if activeView === 'catalog'}
         <CatalogView
           {catalogProducts}
+          topology={activeTopology}
           onOpenImportWizard={() => (importWizardOpen = true)}
           onCatalogImported={loadCatalog}
         />

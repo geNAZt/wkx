@@ -10,18 +10,21 @@
   import type {
     CatalogProduct,
     DcaAppRecord,
+    DeviceRecord,
     KnxProdImportSummary,
     OnlineCatalogEntry,
+    ProjectTopology,
   } from '../../api/types';
   import Icon from '../ui/Icon.svelte';
 
   interface Props {
     catalogProducts: CatalogProduct[];
+    topology?: ProjectTopology | null;
     onOpenImportWizard: () => void;
     onCatalogImported?: () => Promise<void> | void;
   }
 
-  let { catalogProducts, onOpenImportWizard, onCatalogImported }: Props = $props();
+  let { catalogProducts, topology = null, onOpenImportWizard, onCatalogImported }: Props = $props();
 
   type CatalogTab = 'installed' | 'online' | 'dca';
   type OnlineSourceFilter = 'all' | 'mdt' | 'openknx';
@@ -46,11 +49,290 @@
   let onlineError = $state<string | null>(null);
   let onlineSearch = $state('');
   let onlineSource = $state<OnlineSourceFilter>('all');
+  let onlyProjectDevices = $state(true);
   let directUrl = $state('');
   let importingUrl = $state<string | null>(null);
   let importedUrls = $state<Record<string, KnxProdImportSummary>>({});
   let importFeedback = $state<string | null>(null);
   let importError = $state<string | null>(null);
+
+  const projectDevices = $derived(topology?.devices ?? []);
+
+  const catalogProductById = $derived.by(() => {
+    const map: Record<string, CatalogProduct> = {};
+    for (const prod of catalogProducts) {
+      map[prod.id] = prod;
+    }
+    return map;
+  });
+
+  const DEVICE_MATCH_STOPWORDS = new Set([
+    'the',
+    'and',
+    'for',
+    'with',
+    'from',
+    'knx',
+    'ets',
+    'std',
+    'flush',
+    'mounted',
+    'fold',
+    'ch',
+    'device',
+    'sensor',
+    'actuator',
+    'channel',
+  ]);
+
+  interface DeviceFamilyRef {
+    prefix: string;
+    revision: string | null;
+  }
+
+  interface DeviceMatchProfile {
+    fullCodes: string[];
+    families: DeviceFamilyRef[];
+    keywords: string[];
+  }
+
+  function decodeEtsEscapedId(value: string): string {
+    return value.replace(/\.([0-9A-Fa-f]{2})/g, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+  }
+
+  const UNIT_SPEC_TOKEN_RE =
+    /^\d+(?:fold|ch|su|vac|vdc|v|a|ma|w|kw|hz|mm|cm|db|lux|ip\d*)$/i;
+  const ORDER_TOKEN_RE = /^[a-z]{2,5}-[a-z0-9]+(?:\.\d{1,2})?$/i;
+
+  function collectRawDeviceStrings(
+    dev: DeviceRecord,
+    prodMap: Record<string, CatalogProduct>,
+  ): { codeInputs: string[]; textInputs: string[] } {
+    const codeInputs: string[] = [];
+    const textInputs: string[] = [];
+
+    if (dev.name) {
+      codeInputs.push(dev.name);
+      textInputs.push(dev.name);
+    }
+    if (dev.description) {
+      codeInputs.push(dev.description);
+      textInputs.push(dev.description);
+    }
+    if (dev.product_ref_id) {
+      const prod = prodMap[dev.product_ref_id];
+      if (prod) {
+        if (prod.order_number) codeInputs.push(prod.order_number);
+        if (prod.text) {
+          codeInputs.push(prod.text);
+          textInputs.push(prod.text);
+        }
+      }
+      // ETS product_ref_id encodes the order number as _P-<escaped_code>
+      const pIdx = dev.product_ref_id.indexOf('_P-');
+      if (pIdx !== -1) {
+        const afterP = dev.product_ref_id.slice(pIdx + 3);
+        codeInputs.push(decodeEtsEscapedId(afterP));
+      } else if (!/^M-[0-9A-Fa-f]{4}_/i.test(dev.product_ref_id)) {
+        codeInputs.push(dev.product_ref_id);
+      }
+    }
+
+    return { codeInputs, textInputs };
+  }
+
+  function buildDeviceMatchProfile(
+    dev: DeviceRecord,
+    prodMap: Record<string, CatalogProduct>,
+  ): DeviceMatchProfile {
+    const { codeInputs, textInputs } = collectRawDeviceStrings(dev, prodMap);
+    const fullCodes = new Set<string>();
+    const familyMap = new Map<string, DeviceFamilyRef>();
+    const keywords = new Set<string>();
+
+    for (const input of codeInputs) {
+      for (const piece of input.split(/[\s,;()[\]{}_/]+/)) {
+        const trimmed = piece.trim();
+        if (!trimmed) continue;
+
+        const famMatch = /^([a-z]{2,5})-([a-z0-9]+)(?:\.(\d{1,2}))?$/i.exec(trimmed);
+        if (famMatch) {
+          const prefix = famMatch[1].toLowerCase();
+          const revision = famMatch[3] ? famMatch[3].padStart(2, '0') : null;
+          const key = `${prefix}:${revision ?? ''}`;
+          if (!familyMap.has(key)) {
+            familyMap.set(key, { prefix, revision });
+          }
+        }
+
+        const candidates = [trimmed, trimmed.replace(/[.-]\d{1,2}$/, '')];
+        for (const cand of candidates) {
+          const norm = cand.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (
+            norm.length >= 4 &&
+            /[a-z]/.test(norm) &&
+            /\d/.test(norm) &&
+            !UNIT_SPEC_TOKEN_RE.test(norm)
+          ) {
+            fullCodes.add(norm);
+          }
+        }
+      }
+    }
+
+    const familyPrefixes = new Set(Array.from(familyMap.values()).map((f) => f.prefix));
+    for (const input of textInputs) {
+      for (const piece of input.split(/[\s,;()[\]{}_/]+/)) {
+        const trimmed = piece.trim();
+        if (!trimmed || ORDER_TOKEN_RE.test(trimmed)) continue;
+        for (const word of trimmed.toLowerCase().split(/[^a-z0-9]+/)) {
+          if (word.length < 3 || !/^[a-z]+$/.test(word)) continue;
+          if (DEVICE_MATCH_STOPWORDS.has(word) || familyPrefixes.has(word)) continue;
+          keywords.add(word);
+        }
+      }
+    }
+
+    return {
+      fullCodes: Array.from(fullCodes),
+      families: Array.from(familyMap.values()),
+      keywords: Array.from(keywords),
+    };
+  }
+
+  function extractBoundedWildcardRegexes(fields: string[]): RegExp[] {
+    const regexes: RegExp[] = [];
+    for (const field of fields) {
+      const matches = field.matchAll(/([a-z]{2,5}-[a-z0-9.-]*)/gi);
+      for (const m of matches) {
+        const token = m[1].toLowerCase().replace(/[-.]/g, '');
+        if (!token.includes('x')) continue;
+        const xCount = (token.match(/x/g) ?? []).length;
+        const nonXCount = token.length - xCount;
+        // Skip catch-all templates like "scn-xxxxxx-01" with too many wildcards.
+        if (xCount > 4 || nonXCount < 3) continue;
+        const patternSrc = token.replace(/x/g, '[a-z0-9]');
+        regexes.push(new RegExp(`^${patternSrc}$`));
+      }
+    }
+    return regexes;
+  }
+
+  function keywordsOverlap(a: string, b: string): boolean {
+    if (a === b) return true;
+    // Match 5-char stems for longer words (handles typos like "controler" vs "controller").
+    return a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5);
+  }
+
+  function entryMatchesProfile(
+    entry: OnlineCatalogEntry,
+    profile: DeviceMatchProfile,
+  ): boolean {
+    if (profile.fullCodes.length === 0 && profile.families.length === 0) {
+      return false;
+    }
+
+    const fields = [
+      entry.name,
+      entry.file_name,
+      entry.series ?? '',
+      entry.category ?? '',
+    ];
+    const compactFields = fields.map((f) => f.toLowerCase().replace(/[^a-z0-9]/g, ''));
+
+    // Tier A: exact order-code match or bounded wildcard order-code pattern match.
+    for (const code of profile.fullCodes) {
+      if (compactFields.some((cf) => cf.includes(code))) {
+        return true;
+      }
+    }
+
+    const wildcardRegexes = extractBoundedWildcardRegexes([
+      entry.name,
+      entry.file_name,
+      entry.series ?? '',
+    ]);
+    for (const re of wildcardRegexes) {
+      if (profile.fullCodes.some((code) => re.test(code))) {
+        return true;
+      }
+    }
+
+    // Tier B: family prefix + series/revision + product keyword match.
+    if (profile.families.length === 0 || profile.keywords.length === 0) {
+      return false;
+    }
+
+    const entrySegments = `${entry.name} ${entry.file_name}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    const entryWordSet = new Set(entrySegments);
+    const entryAlphaWords = `${entry.name} ${entry.file_name} ${entry.category ?? ''}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && /^[a-z]+$/.test(w) && !DEVICE_MATCH_STOPWORDS.has(w));
+    const entrySeriesDigits = (entry.series ?? '').replace(/[^0-9]/g, '');
+
+    for (const { prefix, revision } of profile.families) {
+      if (!entryWordSet.has(prefix)) continue;
+
+      if (revision !== null) {
+        const revStripped = revision.replace(/^0+/, '');
+        if (entrySeriesDigits.length > 0) {
+          const seriesStripped = entrySeriesDigits.replace(/^0+/, '');
+          if (entrySeriesDigits !== revision && seriesStripped !== revStripped) {
+            continue;
+          }
+        } else {
+          const twoDigitSegments = entrySegments.filter((s) => /^\d{2}$/.test(s));
+          if (twoDigitSegments.length > 0 && !twoDigitSegments.includes(revision)) {
+            continue;
+          }
+        }
+      }
+
+      const requiredKeywordMatches = Math.min(2, profile.keywords.length);
+      let matchedKeywordCount = 0;
+      for (const kw of profile.keywords) {
+        if (entryAlphaWords.some((ew) => keywordsOverlap(kw, ew))) {
+          matchedKeywordCount++;
+          if (matchedKeywordCount >= requiredKeywordMatches) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  const projectMatchesByEntryId = $derived.by(() => {
+    const result: Record<string, DeviceRecord[]> = {};
+    if (projectDevices.length === 0 || onlineEntries.length === 0) return result;
+
+    const deviceProfiles = projectDevices.map((dev) => ({
+      dev,
+      profile: buildDeviceMatchProfile(dev, catalogProductById),
+    }));
+
+    for (const entry of onlineEntries) {
+      const matched: DeviceRecord[] = [];
+      for (const { dev, profile } of deviceProfiles) {
+        if (entryMatchesProfile(entry, profile)) {
+          matched.push(dev);
+        }
+      }
+      if (matched.length > 0) {
+        result[entry.id] = matched;
+      }
+    }
+    return result;
+  });
+
+  const projectMatchedCount = $derived(Object.keys(projectMatchesByEntryId).length);
 
   const dcaCount = $derived(catalogProducts.filter((p) => p.has_dca_or_plugin).length);
 
@@ -71,8 +353,12 @@
 
   const filteredOnlineEntries = $derived.by(() => {
     const q = onlineSearch.trim().toLowerCase();
-    return onlineEntries.filter((entry) => {
+    const filterByProject = onlyProjectDevices && projectDevices.length > 0;
+    const matches = onlineEntries.filter((entry) => {
       if (onlineSource !== 'all' && entry.source !== onlineSource) return false;
+      if (filterByProject && (projectMatchesByEntryId[entry.id]?.length ?? 0) === 0) {
+        return false;
+      }
       if (!q) return true;
       return (
         entry.name.toLowerCase().includes(q) ||
@@ -82,6 +368,12 @@
         (entry.category?.toLowerCase().includes(q) ?? false) ||
         (entry.version?.toLowerCase().includes(q) ?? false)
       );
+    });
+    if (projectDevices.length === 0) return matches;
+    return [...matches].sort((a, b) => {
+      const countA = projectMatchesByEntryId[a.id]?.length ?? 0;
+      const countB = projectMatchesByEntryId[b.id]?.length ?? 0;
+      return countB - countA;
     });
   });
 
@@ -270,6 +562,17 @@
             OpenKNX
           </button>
         </div>
+        {#if projectDevices.length > 0}
+          <button
+            type="button"
+            class="btn btn-sm {onlyProjectDevices ? 'btn-primary' : 'btn-secondary'}"
+            onclick={() => (onlyProjectDevices = !onlyProjectDevices)}
+            title="Filter online catalog to .knxprod files matching devices in the active project"
+          >
+            <Icon name="cpu" size={12} />
+            Project Devices ({projectMatchedCount})
+          </button>
+        {/if}
         <span class="pill mono">{filteredOnlineEntries.length} / {onlineEntries.length}</span>
       {:else}
         <label class="btn btn-primary btn-sm" style="cursor: pointer;">
@@ -418,10 +721,23 @@
         <div class="empty-state">
           <Icon name="package" size={24} />
           <span>
-            {onlineEntries.length === 0
-              ? 'No online catalog entries loaded. Try Refresh Index or import by direct URL above.'
-              : 'No online catalog entries match the current search.'}
+            {#if onlineEntries.length === 0}
+              No online catalog entries loaded. Try Refresh Index or import by direct URL above.
+            {:else if onlyProjectDevices && projectDevices.length > 0 && !onlineSearch.trim()}
+              No online catalog entries matched the {projectDevices.length} device(s) in this project.
+            {:else}
+              No online catalog entries match the current search.
+            {/if}
           </span>
+          {#if onlyProjectDevices && projectDevices.length > 0 && onlineEntries.length > 0}
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              onclick={() => (onlyProjectDevices = false)}
+            >
+              Show All Online Entries ({onlineEntries.length})
+            </button>
+          {/if}
         </div>
       {:else}
         <table class="data-table">
@@ -438,12 +754,28 @@
             {#each filteredOnlineEntries as entry (entry.id)}
               {@const imported = importedUrls[entry.download_url]}
               {@const isBusy = importingUrl === entry.download_url}
+              {@const matchedDevices = projectMatchesByEntryId[entry.id] ?? []}
               <tr>
                 <td>
                   <span class="pill">{entry.manufacturer}</span>
                 </td>
                 <td>
-                  <div class="prod-name">{entry.name}</div>
+                  <div class="prod-name-row">
+                    <span class="prod-name">{entry.name}</span>
+                    {#if matchedDevices.length > 0}
+                      <span
+                        class="pill pill-cyan"
+                        title={matchedDevices
+                          .map((d) => `${d.individual_address} ${d.name}`)
+                          .join(', ')}
+                      >
+                        <Icon name="cpu" size={11} />
+                        {matchedDevices.length === 1
+                          ? `Matches ${matchedDevices[0].individual_address}`
+                          : `Matches ${matchedDevices.length} devices`}
+                      </span>
+                    {/if}
+                  </div>
                   {#if entry.series || entry.category}
                     <div class="micro-label">
                       {[entry.series, entry.category].filter(Boolean).join(' • ')}
@@ -686,6 +1018,13 @@
   .catalog-scroll {
     flex: 1;
     overflow: auto;
+  }
+
+  .prod-name-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .prod-name {
