@@ -62,15 +62,36 @@ impl CemiFrame {
         destination: CemiDestination,
         npdu: Vec<u8>,
     ) -> Self {
+        Self::l_data_req_with_priority(source, destination, npdu, false)
+    }
+
+    /// Builds a `L_Data.req` with hop count 6 and KNX system priority (for management frames).
+    pub fn l_data_req_system(
+        source: IndividualAddress,
+        destination: CemiDestination,
+        npdu: Vec<u8>,
+    ) -> Self {
+        Self::l_data_req_with_priority(source, destination, npdu, true)
+    }
+
+    fn l_data_req_with_priority(
+        source: IndividualAddress,
+        destination: CemiDestination,
+        npdu: Vec<u8>,
+        system_priority: bool,
+    ) -> Self {
         let ctrl2 = match destination {
             CemiDestination::Group(_) => 0xE0,
             CemiDestination::Individual(_) => 0x60,
         };
-        let ctrl1 = if npdu.len().saturating_sub(1) > 15 {
-            // Clear frame-type bit (bit 7 = 0) for extended cEMI L_Data frames (>15 APDU bytes).
-            0x3C
-        } else {
-            0xBC
+        let is_extended = npdu.len().saturating_sub(1) > 15;
+        let ctrl1 = match (is_extended, system_priority) {
+            // Standard bit 7, repeat=1 (bit 5), broadcast=1 (bit 4), ack-req=0 (bit 1), no-err=0 (bit 0);
+            // priority bits 3..2: 00 (System = 0xB0 / 0x30), 11 (Low = 0xBC / 0x3C).
+            (true, true) => 0x30,
+            (false, true) => 0xB0,
+            (true, false) => 0x3C,
+            (false, false) => 0xBC,
         };
         Self {
             message_code: CemiMessageCode::LDataReq,
@@ -214,5 +235,29 @@ mod tests {
         let std_frame =
             CemiFrame::l_data_req(src, CemiDestination::Individual(dst), vec![0x42; 16]);
         assert_eq!(std_frame.ctrl1, 0xBC);
+    }
+
+    #[test]
+    fn encodes_system_priority_cemi_frames() {
+        let src = IndividualAddress::new(1, 1, 1).expect("src PA");
+        let dst = IndividualAddress::new(1, 9, 10).expect("dst PA");
+
+        let std_frame =
+            CemiFrame::l_data_req_system(src, CemiDestination::Individual(dst), vec![0x80]);
+        assert_eq!(std_frame.ctrl1, 0xB0);
+        let std_encoded = std_frame.encode().expect("encode standard system cEMI");
+        assert_eq!(
+            CemiFrame::decode(&std_encoded).expect("decode standard system cEMI"),
+            std_frame
+        );
+
+        let ext_frame =
+            CemiFrame::l_data_req_system(src, CemiDestination::Individual(dst), vec![0x42; 17]);
+        assert_eq!(ext_frame.ctrl1, 0x30);
+        let ext_encoded = ext_frame.encode().expect("encode extended system cEMI");
+        assert_eq!(
+            CemiFrame::decode(&ext_encoded).expect("decode extended system cEMI"),
+            ext_frame
+        );
     }
 }

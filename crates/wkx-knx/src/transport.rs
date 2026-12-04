@@ -15,6 +15,7 @@ const MAX_PROPERTY_ELEMENTS: u16 = 15;
 const MAX_PROPERTY_START_INDEX: u16 = 0x0FFF;
 const MAX_STD_PROPERTY_PAYLOAD: usize = 10;
 const MAX_TRANSPORT_RETRIES: usize = 3;
+const POST_CONNECT_DELAY: Duration = Duration::from_millis(30);
 
 /// Transport abstraction over a KNX bus interface (live `TunnelingClient` or mock bus).
 pub trait KnxBus: Send + Sync {
@@ -50,14 +51,7 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
         wait_timeout: Duration,
     ) -> Result<Self, KnxError> {
         let rx = bus.subscribe();
-        let npdu = encode_npdu(Tpci::Connect, None)?;
-        let frame = CemiFrame::l_data_req(
-            bus.assigned_address(),
-            CemiDestination::Individual(target),
-            npdu,
-        );
-        tracing::info!(target = %target, "KNX T_Connect");
-        bus.send_cemi(frame).await?;
+        send_t_connect(bus, target).await?;
 
         Ok(Self {
             bus,
@@ -436,7 +430,7 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
         tracing::info!(target = %self.target, "KNX T_Disconnect");
         self.connected = false;
         let npdu = encode_npdu(Tpci::Disconnect, None)?;
-        let frame = CemiFrame::l_data_req(
+        let frame = CemiFrame::l_data_req_system(
             self.bus.assigned_address(),
             CemiDestination::Individual(self.target),
             npdu,
@@ -471,7 +465,7 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
 
         'retry: loop {
             attempt += 1;
-            let frame = CemiFrame::l_data_req(
+            let frame = CemiFrame::l_data_req_system(
                 self.bus.assigned_address(),
                 CemiDestination::Individual(self.target),
                 npdu.clone(),
@@ -505,6 +499,14 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
                             "KNX mgmt timeout"
                         );
                         if !got_ack && attempt < MAX_TRANSPORT_RETRIES {
+                            if seq == 0 {
+                                tracing::info!(
+                                    target = %self.target,
+                                    attempt,
+                                    "re-sending KNX T_Connect before retry"
+                                );
+                                send_t_connect(self.bus, self.target).await?;
+                            }
                             continue 'retry;
                         }
                         return Err(KnxError::Timeout);
@@ -526,6 +528,16 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
 
                 match tpci {
                     Tpci::Disconnect => {
+                        if seq == 0 && !got_ack && attempt < MAX_TRANSPORT_RETRIES {
+                            tracing::warn!(
+                                target = %self.target,
+                                attempt,
+                                "device sent T_Disconnect on seq=0; re-sending T_Connect"
+                            );
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            send_t_connect(self.bus, self.target).await?;
+                            continue 'retry;
+                        }
                         tracing::warn!(target = %self.target, "device sent T_Disconnect");
                         self.connected = false;
                         return Err(KnxError::Disconnected);
@@ -566,7 +578,7 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
                         );
                         // Send T_ACK back immediately
                         let ack_npdu = encode_npdu(Tpci::Ack(in_seq), None)?;
-                        let ack_frame = CemiFrame::l_data_req(
+                        let ack_frame = CemiFrame::l_data_req_system(
                             self.bus.assigned_address(),
                             CemiDestination::Individual(self.target),
                             ack_npdu,
@@ -591,6 +603,19 @@ impl<'a, B: KnxBus> ManagementSession<'a, B> {
         self.tx_seq = (self.tx_seq + 1) & 0x0F;
         Ok(received_apdu)
     }
+}
+
+async fn send_t_connect<B: KnxBus>(bus: &B, target: IndividualAddress) -> Result<(), KnxError> {
+    let npdu = encode_npdu(Tpci::Connect, None)?;
+    let frame = CemiFrame::l_data_req_system(
+        bus.assigned_address(),
+        CemiDestination::Individual(target),
+        npdu,
+    );
+    tracing::info!(target = %target, "KNX T_Connect");
+    bus.send_cemi(frame).await?;
+    tokio::time::sleep(POST_CONNECT_DELAY).await;
+    Ok(())
 }
 
 /// Broadcasts `A_IndividualAddress_Read` and collects responses from devices in programming mode.
@@ -1082,5 +1107,120 @@ mod tests {
             .unwrap();
         assert_eq!(rc, 0x00);
         assert_eq!(data, vec![0x11, 0x22, 0x99]);
+    }
+
+    struct RetryReconnectBus {
+        host: IndividualAddress,
+        target: IndividualAddress,
+        tx: broadcast::Sender<CemiFrame>,
+        sent_tpcis: std::sync::Mutex<Vec<(u8, Tpci)>>,
+        connected: std::sync::atomic::AtomicBool,
+        drop_first_connect: std::sync::atomic::AtomicBool,
+    }
+
+    impl RetryReconnectBus {
+        fn new(target: IndividualAddress) -> Self {
+            let (tx, _) = broadcast::channel(32);
+            Self {
+                host: IndividualAddress::new(15, 15, 242).unwrap(),
+                target,
+                tx,
+                sent_tpcis: std::sync::Mutex::new(Vec::new()),
+                connected: std::sync::atomic::AtomicBool::new(false),
+                drop_first_connect: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+    }
+
+    impl KnxBus for RetryReconnectBus {
+        fn assigned_address(&self) -> IndividualAddress {
+            self.host
+        }
+
+        fn send_cemi(
+            &self,
+            frame: CemiFrame,
+        ) -> Pin<Box<dyn Future<Output = Result<(), KnxError>> + Send + '_>> {
+            Box::pin(async move {
+                let (tpci, maybe_apdu) = decode_npdu(&frame.npdu)?;
+                self.sent_tpcis.lock().unwrap().push((frame.ctrl1, tpci));
+                match tpci {
+                    Tpci::Connect => {
+                        // Simulate first T_Connect getting dropped on the bus.
+                        if self
+                            .drop_first_connect
+                            .swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            self.connected
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                        } else {
+                            self.connected
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    Tpci::NumberedData(seq)
+                        if self.connected.load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        if let Some(Apdu::DeviceDescriptorRead { descriptor_type: 0 }) = maybe_apdu
+                        {
+                            let ack = encode_npdu(Tpci::Ack(seq), None)?;
+                            let _ = self.tx.send(CemiFrame {
+                                message_code: CemiMessageCode::LDataInd,
+                                ctrl1: 0xB0,
+                                ctrl2: 0x60,
+                                source: self.target,
+                                destination: CemiDestination::Individual(self.host),
+                                npdu: ack,
+                            });
+                            let resp = encode_npdu(
+                                Tpci::NumberedData(0),
+                                Some(&Apdu::DeviceDescriptorResponse {
+                                    descriptor_type: 0,
+                                    data: vec![0x07, 0x05],
+                                }),
+                            )?;
+                            let _ = self.tx.send(CemiFrame {
+                                message_code: CemiMessageCode::LDataInd,
+                                ctrl1: 0xB0,
+                                ctrl2: 0x60,
+                                source: self.target,
+                                destination: CemiDestination::Individual(self.host),
+                                npdu: resp,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<CemiFrame> {
+            self.tx.subscribe()
+        }
+    }
+
+    #[tokio::test]
+    async fn resends_t_connect_before_retrying_seq0() {
+        let target = IndividualAddress::new(1, 9, 10).unwrap();
+        let bus = RetryReconnectBus::new(target);
+        let mut session = ManagementSession::connect(&bus, target, Duration::from_millis(80))
+            .await
+            .unwrap();
+
+        let mask = session.read_device_descriptor().await.unwrap();
+        assert_eq!(mask, MaskVersion::from_be_bytes([0x07, 0x05]));
+
+        let sent = bus.sent_tpcis.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![
+                (0xB0, Tpci::Connect),
+                (0xB0, Tpci::NumberedData(0)),
+                (0xB0, Tpci::Connect),
+                (0xB0, Tpci::NumberedData(0)),
+                (0xB0, Tpci::Ack(0)),
+            ]
+        );
     }
 }

@@ -1135,11 +1135,13 @@ pub async fn read_device_descriptor(
     };
 
     let wait = Duration::from_secs(3);
+    let mgmt_guard = state.lock_gateway_mgmt(gateway).await;
     let client = TunnelingClient::connect(gateway, wait).await?;
     let mut session = ManagementSession::connect(&client, pa, wait).await?;
     let mask_res = session.read_device_descriptor().await;
     let _ = session.disconnect().await;
     let _ = client.disconnect().await;
+    drop(mgmt_guard);
 
     let actual_mask = match mask_res {
         Ok(mask) => mask.to_string(),
@@ -1223,6 +1225,7 @@ pub(crate) async fn read_device_live_inner(
     });
 
     let wait = Duration::from_secs(3);
+    let mgmt_guard = state.lock_gateway_mgmt(gateway).await;
     let client = TunnelingClient::connect(gateway, wait)
         .await
         .map_err(|e| match e {
@@ -1390,6 +1393,7 @@ pub(crate) async fn read_device_live_inner(
 
     let _ = session.disconnect().await;
     let _ = client.disconnect().await;
+    drop(mgmt_guard);
 
     let (actual_mask, live_gas, live_assocs, live_segments) = match bus_result {
         Ok(res) => res,

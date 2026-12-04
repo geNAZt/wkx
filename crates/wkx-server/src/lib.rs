@@ -47,6 +47,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub online_catalog_cache: Arc<RwLock<Option<online_catalog::CachedCatalog>>>,
     pub dca_bridge: Arc<dca::DcaBridgeState>,
+    pub mgmt_locks: Arc<Mutex<HashMap<SocketAddr, Arc<Mutex<()>>>>>,
 }
 
 impl AppState {
@@ -61,7 +62,19 @@ impl AppState {
             http_client: online_catalog::build_http_client(),
             online_catalog_cache: Arc::new(RwLock::new(None)),
             dca_bridge: Arc::new(dca::DcaBridgeState::new()),
+            mgmt_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Acquires a per-gateway lock to serialize KNX management tunnel sessions.
+    pub async fn lock_gateway_mgmt(&self, gateway: SocketAddr) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self.mgmt_locks.lock().await;
+            map.entry(gateway)
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
     }
 
     /// Records a group telegram into per-GA history if it is a `GroupValue*` indication.

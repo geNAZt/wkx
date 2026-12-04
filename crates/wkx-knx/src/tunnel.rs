@@ -25,6 +25,8 @@ use crate::types::IndividualAddress;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const TUNNEL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 const L_DATA_CON_TIMEOUT: Duration = Duration::from_millis(1500);
+const L_DATA_CON_RETRY_DELAY: Duration = Duration::from_millis(80);
+const MAX_L_DATA_CON_ATTEMPTS: usize = 2;
 
 struct PendingAck {
     seq: u8,
@@ -157,100 +159,120 @@ impl KnxBus for TunnelingClient {
             let _guard = self.send_lock.lock().await;
             let expect_con = frame.message_code == CemiMessageCode::LDataReq;
             let cemi_bytes = frame.encode()?;
-            let seq = self.tx_seq.fetch_add(1, Ordering::Relaxed);
-            let pkt = encode_tunneling_request(self.channel_id, seq, &cemi_bytes)?;
-            let mut con_rx = self.bus_tx.subscribe();
 
-            for attempt in 0..2 {
-                let (ack_tx, ack_rx) = oneshot::channel();
-                {
-                    let mut pending = self.pending_ack.lock().await;
-                    *pending = Some(PendingAck { seq, tx: ack_tx });
-                }
+            'bus_retry: for bus_attempt in 0..MAX_L_DATA_CON_ATTEMPTS {
+                let seq = self.tx_seq.fetch_add(1, Ordering::Relaxed);
+                let pkt = encode_tunneling_request(self.channel_id, seq, &cemi_bytes)?;
+                let mut con_rx = self.bus_tx.subscribe();
 
-                tracing::debug!(
-                    dir = "TX",
-                    channel_id = self.channel_id,
-                    tunnel_seq = seq,
-                    attempt = attempt + 1,
-                    mc = ?frame.message_code,
-                    src = %frame.source,
-                    dst = ?frame.destination,
-                    npdu = %hex_bytes(&frame.npdu),
-                    "KNX tunnel frame"
-                );
-                self.socket.send(&pkt).await?;
+                for attempt in 0..2 {
+                    let (ack_tx, ack_rx) = oneshot::channel();
+                    {
+                        let mut pending = self.pending_ack.lock().await;
+                        *pending = Some(PendingAck { seq, tx: ack_tx });
+                    }
 
-                match timeout(TUNNEL_ACK_TIMEOUT, ack_rx).await {
-                    Ok(Ok(status)) => {
-                        tracing::debug!(
-                            dir = "RX",
-                            channel_id = self.channel_id,
-                            tunnel_seq = seq,
-                            status,
-                            "KNX TUNNELING_ACK"
-                        );
-                        if status != 0x00 {
-                            return Err(KnxError::GatewayStatus {
-                                service: "TUNNELING_ACK",
+                    tracing::debug!(
+                        dir = "TX",
+                        channel_id = self.channel_id,
+                        tunnel_seq = seq,
+                        bus_attempt = bus_attempt + 1,
+                        attempt = attempt + 1,
+                        mc = ?frame.message_code,
+                        src = %frame.source,
+                        dst = ?frame.destination,
+                        npdu = %hex_bytes(&frame.npdu),
+                        "KNX tunnel frame"
+                    );
+                    self.socket.send(&pkt).await?;
+
+                    match timeout(TUNNEL_ACK_TIMEOUT, ack_rx).await {
+                        Ok(Ok(status)) => {
+                            tracing::debug!(
+                                dir = "RX",
+                                channel_id = self.channel_id,
+                                tunnel_seq = seq,
                                 status,
-                            });
-                        }
-                        if !expect_con {
-                            return Ok(());
-                        }
-                        let con_deadline = Instant::now() + L_DATA_CON_TIMEOUT;
-                        loop {
-                            match timeout_at(con_deadline, con_rx.recv()).await {
-                                Ok(Ok(rx_frame))
-                                    if rx_frame.message_code == CemiMessageCode::LDataCon =>
-                                {
-                                    tracing::debug!(
-                                        dir = "RX",
-                                        channel_id = self.channel_id,
-                                        ctrl1 = %format!("0x{:02X}", rx_frame.ctrl1),
-                                        err = (rx_frame.ctrl1 & 1) != 0,
-                                        src = %rx_frame.source,
-                                        dst = ?rx_frame.destination,
-                                        "KNX L_Data.con"
-                                    );
-                                    return Ok(());
-                                }
-                                Ok(Ok(_)) => continue,
-                                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                                Ok(Err(broadcast::error::RecvError::Closed)) => {
-                                    return Err(KnxError::Disconnected);
-                                }
-                                Err(_) => {
-                                    tracing::debug!(
-                                        channel_id = self.channel_id,
-                                        "timed out waiting for L_Data.con; continuing"
-                                    );
-                                    return Ok(());
+                                "KNX TUNNELING_ACK"
+                            );
+                            if status != 0x00 {
+                                return Err(KnxError::GatewayStatus {
+                                    service: "TUNNELING_ACK",
+                                    status,
+                                });
+                            }
+                            if !expect_con {
+                                return Ok(());
+                            }
+                            let con_deadline = Instant::now() + L_DATA_CON_TIMEOUT;
+                            loop {
+                                match timeout_at(con_deadline, con_rx.recv()).await {
+                                    Ok(Ok(rx_frame))
+                                        if rx_frame.message_code == CemiMessageCode::LDataCon =>
+                                    {
+                                        let confirm_err = (rx_frame.ctrl1 & 0x01) != 0;
+                                        tracing::debug!(
+                                            dir = "RX",
+                                            channel_id = self.channel_id,
+                                            ctrl1 = %format!("0x{:02X}", rx_frame.ctrl1),
+                                            err = confirm_err,
+                                            src = %rx_frame.source,
+                                            dst = ?rx_frame.destination,
+                                            "KNX L_Data.con"
+                                        );
+                                        if !confirm_err {
+                                            return Ok(());
+                                        }
+                                        tracing::warn!(
+                                            channel_id = self.channel_id,
+                                            tunnel_seq = seq,
+                                            bus_attempt = bus_attempt + 1,
+                                            ctrl1 = %format!("0x{:02X}", rx_frame.ctrl1),
+                                            dst = ?rx_frame.destination,
+                                            "KNX L_Data.con negative confirm (TP1 NACK/busy)"
+                                        );
+                                        if bus_attempt + 1 < MAX_L_DATA_CON_ATTEMPTS {
+                                            tokio::time::sleep(L_DATA_CON_RETRY_DELAY).await;
+                                            continue 'bus_retry;
+                                        }
+                                        return Ok(());
+                                    }
+                                    Ok(Ok(_)) => continue,
+                                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                                    Ok(Err(broadcast::error::RecvError::Closed)) => {
+                                        return Err(KnxError::Disconnected);
+                                    }
+                                    Err(_) => {
+                                        tracing::debug!(
+                                            channel_id = self.channel_id,
+                                            "timed out waiting for L_Data.con; continuing"
+                                        );
+                                        return Ok(());
+                                    }
                                 }
                             }
                         }
-                    }
-                    Ok(Err(_)) => return Err(KnxError::Disconnected),
-                    Err(_) if attempt == 0 => {
-                        tracing::warn!(
-                            channel_id = self.channel_id,
-                            tunnel_seq = seq,
-                            attempt = attempt + 1,
-                            "KNX TUNNELING_ACK timeout"
-                        );
-                        continue;
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            channel_id = self.channel_id,
-                            tunnel_seq = seq,
-                            attempt = attempt + 1,
-                            "KNX TUNNELING_ACK timeout"
-                        );
-                        let mut pending = self.pending_ack.lock().await;
-                        *pending = None;
-                        return Err(KnxError::Timeout);
+                        Ok(Err(_)) => return Err(KnxError::Disconnected),
+                        Err(_) if attempt == 0 => {
+                            tracing::warn!(
+                                channel_id = self.channel_id,
+                                tunnel_seq = seq,
+                                attempt = attempt + 1,
+                                "KNX TUNNELING_ACK timeout"
+                            );
+                            continue;
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                channel_id = self.channel_id,
+                                tunnel_seq = seq,
+                                attempt = attempt + 1,
+                                "KNX TUNNELING_ACK timeout"
+                            );
+                            let mut pending = self.pending_ack.lock().await;
+                            *pending = None;
+                            return Err(KnxError::Timeout);
+                        }
                     }
                 }
             }

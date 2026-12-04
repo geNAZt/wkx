@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Hardened KNX management reads against intermittent bus timeouts by sending management frames with KNX System priority, retrying negative `L_Data.con` confirms, re-sending `T_Connect` before `seq=0` retries, and serializing live management sessions per gateway.
+
 ## 0.1.2
 
 - Reading a device from the bus or completing a commissioning job now immediately refreshes the device's `Synced` status in the UI.
