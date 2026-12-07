@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- Made view-level left panes (Devices topology tree, Group Addresses 3-level hierarchy, Floor Plan device palette, and Device Inspector parameter categories) collapsible to a slim vertical rail with persisted state in `localStorage`.
+
 ## 0.1.4
 
 - Added remote Identify Device (`POST /api/v1/devices/{id}/identify`) and a Device Inspector button to blink a device's physical programming LED (`PID_PROGMODE`) for easier hardware identification.

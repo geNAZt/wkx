@@ -12,6 +12,7 @@
   } from '../../api/types';
   import type { TimestampedTelegram } from '../../types/ui';
   import { formatDptValue } from '../../utils/dpt';
+  import CollapsiblePane from '../ui/CollapsiblePane.svelte';
   import Icon from '../ui/Icon.svelte';
   import GroupAddressHistoryModal from '../wizards/GroupAddressHistoryModal.svelte';
 
@@ -210,11 +211,7 @@
 
 <div class="ga-split">
   <!-- Left 3-Level Hierarchy Tree -->
-  <aside class="ga-tree-pane" aria-label="Group address hierarchy">
-    <div class="tree-head">
-      <span class="micro-label">3-Level Hierarchy</span>
-    </div>
-
+  <CollapsiblePane label="3-Level Hierarchy" width="245px" storageKey="wkx.pane.ga-tree">
     <div class="tree-scroll">
       <button
         type="button"
@@ -252,7 +249,7 @@
         </div>
       {/each}
     </div>
-  </aside>
+  </CollapsiblePane>
 
   <!-- Right GA Table + Where-Used -->
   <div class="ga-main-pane">
@@ -491,20 +488,6 @@
     height: 100%;
     display: flex;
     min-width: 0;
-  }
-
-  .ga-tree-pane {
-    width: 245px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border-subtle);
-    background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .tree-head {
-    padding: 14px 16px 10px;
-    border-bottom: 1px solid var(--border-subtle);
   }
 
   .tree-scroll {

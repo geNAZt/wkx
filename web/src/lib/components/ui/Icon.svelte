@@ -10,6 +10,7 @@
     | 'sun'
     | 'moon'
     | 'panel-left'
+    | 'chevron-left'
     | 'chevron-right'
     | 'chevron-down'
     | 'chevron-up'
@@ -96,6 +97,8 @@
   {:else if name === 'panel-left'}
     <rect x="3" y="3" width="18" height="18" rx="2" />
     <path d="M9 3v18" />
+  {:else if name === 'chevron-left'}
+    <path d="m15 18-6-6 6-6" />
   {:else if name === 'chevron-right'}
     <path d="m9 18 6-6-6-6" />
   {:else if name === 'chevron-down'}

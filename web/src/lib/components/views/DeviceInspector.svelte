@@ -35,6 +35,7 @@
   } from '../../api/types';
   import type { TimestampedTelegram } from '../../types/ui';
   import { formatDptValue } from '../../utils/dpt';
+  import CollapsiblePane from '../ui/CollapsiblePane.svelte';
   import Icon from '../ui/Icon.svelte';
   import CommissionWizardModal from '../wizards/CommissionWizardModal.svelte';
   import GroupAddressHistoryModal from '../wizards/GroupAddressHistoryModal.svelte';
@@ -862,10 +863,7 @@
         </div>
       {:else}
         <div class="param-split">
-          <aside class="channel-rail" aria-label="Setting categories">
-            <div class="rail-head">
-              <span class="micro-label">Categories</span>
-            </div>
+          <CollapsiblePane label="Categories" width="240px" storageKey="wkx.pane.inspector-categories">
             <div class="channel-list">
               {#each schema.channels as ch (ch.id)}
                 <button
@@ -879,7 +877,7 @@
                 </button>
               {/each}
             </div>
-          </aside>
+          </CollapsiblePane>
 
           <div class="param-content">
             <div class="param-toolbar">
@@ -1630,19 +1628,6 @@
     flex: 1;
     min-height: 0;
     display: flex;
-  }
-
-  .channel-rail {
-    width: 240px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border-subtle);
-    background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .rail-head {
-    padding: 14px 14px 8px;
   }
 
   .channel-list {

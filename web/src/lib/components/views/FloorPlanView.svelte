@@ -24,6 +24,7 @@
   import type { TimestampedTelegram } from '../../types/ui';
   import { formatDptValue } from '../../utils/dpt';
   import { renderPdfToPng } from '../../utils/pdf';
+  import CollapsiblePane from '../ui/CollapsiblePane.svelte';
   import Icon from '../ui/Icon.svelte';
 
   interface Props {
@@ -600,7 +601,7 @@
 
   <div class="fp-workspace">
     <!-- Left Palette -->
-    <aside class="fp-palette" aria-label="Floor plan devices">
+    <CollapsiblePane label="Floor Plan Devices" width="260px" storageKey="wkx.pane.floorplan-palette">
       <div class="palette-head">
         <span class="micro-label">Drag device onto floor plan</span>
         <input
@@ -679,7 +680,7 @@
           {/if}
         {/if}
       </div>
-    </aside>
+    </CollapsiblePane>
 
     <!-- Map Canvas -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -939,15 +940,6 @@
     flex: 1;
     min-height: 0;
     display: flex;
-  }
-
-  .fp-palette {
-    width: 260px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border-subtle);
-    background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
   }
 
   .palette-head {

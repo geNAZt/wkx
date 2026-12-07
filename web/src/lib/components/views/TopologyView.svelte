@@ -8,6 +8,7 @@
     ProjectTopology,
   } from '../../api/types';
   import type { TimestampedTelegram } from '../../types/ui';
+  import CollapsiblePane from '../ui/CollapsiblePane.svelte';
   import Icon from '../ui/Icon.svelte';
   import DeviceInspector from './DeviceInspector.svelte';
 
@@ -141,9 +142,9 @@
 
 <div class="topology-split">
   <!-- Left Tree Sidebar -->
-  <aside class="topo-tree-pane" aria-label="Project topology tree">
-    {#if topology}
-      <div class="pane-header">
+  <CollapsiblePane label="Devices" width="320px" storageKey="wkx.pane.topology">
+    {#snippet header()}
+      {#if topology}
         <div class="pane-title-wrap">
           <span class="icon-well green" style="width: 24px; height: 24px;">
             <Icon name="folder" size={12} />
@@ -151,8 +152,10 @@
           <strong class="truncate">{topology.name}</strong>
         </div>
         <span class="pill mono">{topology.devices.length}</span>
-      </div>
-    {/if}
+      {:else}
+        <span class="micro-label">Devices</span>
+      {/if}
+    {/snippet}
 
     <div class="tree-toolbar">
       <div class="tree-search">
@@ -270,7 +273,7 @@
         {/each}
       {/if}
     </div>
-  </aside>
+  </CollapsiblePane>
 
   <!-- Right Device Inspector -->
   <div class="topo-detail-pane">
@@ -309,25 +312,6 @@
     height: 100%;
     display: flex;
     min-width: 0;
-  }
-
-  .topo-tree-pane {
-    width: 320px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border-subtle);
-    background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .pane-header {
-    padding: 14px 16px;
-    border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-panel);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
   }
 
   .pane-title-wrap {
