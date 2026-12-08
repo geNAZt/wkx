@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { importKnxProd, importKnxProj } from '../../api/client';
+  import { importKnxProd, importKnxProj, type CatalogUploadProgress } from '../../api/client';
   import type { KnxProdImportSummary, KnxProjImportSummary } from '../../api/types';
   import Icon from '../ui/Icon.svelte';
 
@@ -22,6 +22,11 @@
   let projSummary = $state<KnxProjImportSummary | null>(null);
   let prodSummary = $state<KnxProdImportSummary | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
+  let uploadProgress = $state<CatalogUploadProgress | null>(null);
+
+  function formatMb(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(1);
+  }
 
   $effect(() => {
     if (open) {
@@ -33,6 +38,7 @@
       error = null;
       projSummary = null;
       prodSummary = null;
+      uploadProgress = null;
     }
   });
 
@@ -41,11 +47,16 @@
     error = null;
     projSummary = null;
     prodSummary = null;
+    uploadProgress = null;
     try {
       if (kind === 'knxproj') {
         projSummary = await importKnxProj(file, password);
       } else {
-        prodSummary = await importKnxProd(file);
+        prodSummary = await importKnxProd(file, {
+          onProgress: (info) => {
+            uploadProgress = info;
+          },
+        });
       }
       step = 3;
       onImported();
@@ -53,6 +64,7 @@
       error = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
+      uploadProgress = null;
     }
   }
 </script>
@@ -170,11 +182,21 @@
             </span>
             <div>
               <strong>
-                {busy
-                  ? 'Importing file...'
-                  : kind === 'knxproj'
-                    ? 'Drop your .knxproj file here'
-                    : 'Drop your .knxprod / .vd* file here'}
+                {#if busy && uploadProgress}
+                  {#if uploadProgress.phase === 'uploading'}
+                    Uploading {formatMb(uploadProgress.loaded)} / {formatMb(uploadProgress.total)} MB ({Math.round(
+                      (uploadProgress.loaded / Math.max(1, uploadProgress.total)) * 100,
+                    )}%)...
+                  {:else}
+                    Parsing &amp; importing catalog...
+                  {/if}
+                {:else if busy}
+                  Importing file...
+                {:else if kind === 'knxproj'}
+                  Drop your .knxproj file here
+                {:else}
+                  Drop your .knxprod / .vd* file here
+                {/if}
               </strong>
               <div class="muted" style="font-size: 12px; margin-top: 2px;">
                 or choose a file from your computer
@@ -227,12 +249,14 @@
           </div>
 
           {#if prodSummary && prodSummary.dca_or_plugin_warnings.length > 0}
-            {#each prodSummary.dca_or_plugin_warnings as warning (warning)}
-              <div class="banner banner-warn">
-                <Icon name="shield-alert" size={14} />
-                <span>{warning}</span>
-              </div>
-            {/each}
+            <div class="warnings-scroll">
+              {#each prodSummary.dca_or_plugin_warnings as warning (warning)}
+                <div class="banner banner-warn">
+                  <Icon name="shield-alert" size={14} />
+                  <span>{warning}</span>
+                </div>
+              {/each}
+            </div>
           {/if}
         {/if}
       </div>
@@ -292,5 +316,14 @@
   .drop-area.drag-over {
     border-color: var(--accent);
     background: var(--accent-dim);
+  }
+
+  .warnings-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 180px;
+    overflow-y: auto;
+    padding-right: 2px;
   }
 </style>

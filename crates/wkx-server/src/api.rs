@@ -441,7 +441,16 @@ pub async fn import_catalog(
     let guard =
         temp_guard.ok_or_else(|| ApiError::bad_request("missing multipart 'file' field"))?;
     let path = guard.0.clone();
+    let summary = import_catalog_from_temp_path(&state.db, path, password).await?;
+    drop(guard);
+    Ok(Json(summary))
+}
 
+async fn import_catalog_from_temp_path(
+    db: &wkx_db::Database,
+    path: PathBuf,
+    password: Option<String>,
+) -> Result<KnxProdImportSummary, ApiError> {
     let (mut std_file, is_vd) = tokio::task::spawn_blocking(move || -> Result<_, CatalogError> {
         let mut f = std::fs::File::open(&path)?;
         let is_vd = wkx_catalog::is_vd_archive(&mut f)?;
@@ -451,19 +460,131 @@ pub async fn import_catalog(
     .await
     .map_err(|err| ApiError::internal(format!("catalog probe task failed: {err}")))??;
 
-    let summary = if is_vd {
+    if is_vd {
         let archive = tokio::task::spawn_blocking(move || {
             std_file.seek(SeekFrom::Start(0))?;
             wkx_catalog::parse_vd(std_file, password.as_deref())
         })
         .await
         .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
-        state.db.save_knxprod(&archive).await?
+        Ok(db.save_knxprod(&archive).await?)
     } else {
-        import_knxprod_file_streaming(&state.db, std_file).await?
+        import_knxprod_file_streaming(db, std_file).await
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct InitCatalogUploadResponse {
+    pub upload_id: String,
+    pub max_chunk_bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppendCatalogChunkResponse {
+    pub upload_id: String,
+    pub bytes_written: usize,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct FinishCatalogUploadRequest {
+    pub password: Option<String>,
+}
+
+pub async fn init_catalog_upload(
+    State(state): State<AppState>,
+) -> Result<Json<InitCatalogUploadResponse>, ApiError> {
+    let (guard, _file) = create_temp_import_file("wkx_chunked_catalog").await?;
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let upload_id = format!("u-{}-{seq}-{epoch_ms}", std::process::id());
+
+    let mut uploads = state.catalog_uploads.lock().await;
+    uploads.retain(|_, s| s.created_at.elapsed() < Duration::from_secs(3600));
+    uploads.insert(
+        upload_id.clone(),
+        crate::CatalogUploadSession {
+            guard,
+            bytes_written: 0,
+            created_at: std::time::Instant::now(),
+        },
+    );
+
+    Ok(Json(InitCatalogUploadResponse {
+        upload_id,
+        max_chunk_bytes: 8 * 1024 * 1024,
+    }))
+}
+
+pub async fn append_catalog_upload_chunk(
+    State(state): State<AppState>,
+    Path(upload_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<AppendCatalogChunkResponse>, ApiError> {
+    let (path, total_after) = {
+        let mut uploads = state.catalog_uploads.lock().await;
+        let session = uploads.get_mut(&upload_id).ok_or_else(|| {
+            ApiError::not_found(format!("catalog upload session '{upload_id}' not found"))
+        })?;
+        let next_total = session.bytes_written.saturating_add(body.len());
+        if next_total > crate::IMPORT_BODY_LIMIT_BYTES {
+            return Err(ApiError::bad_request(format!(
+                "catalog archive exceeds {} MiB limit",
+                crate::IMPORT_BODY_LIMIT_BYTES / (1024 * 1024)
+            )));
+        }
+        session.bytes_written = next_total;
+        (session.guard.0.clone(), next_total)
     };
 
-    drop(guard);
+    let mut file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .await
+        .map_err(|err| ApiError::internal(format!("failed opening chunked upload file: {err}")))?;
+    file.write_all(&body).await.map_err(|err| {
+        ApiError::internal(format!("failed writing upload chunk to temp file: {err}"))
+    })?;
+    file.flush()
+        .await
+        .map_err(|err| ApiError::internal(format!("failed flushing upload chunk: {err}")))?;
+
+    Ok(Json(AppendCatalogChunkResponse {
+        upload_id,
+        bytes_written: total_after,
+    }))
+}
+
+pub async fn finish_catalog_upload(
+    State(state): State<AppState>,
+    Path(upload_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<KnxProdImportSummary>, ApiError> {
+    let req: FinishCatalogUploadRequest = if body.is_empty() {
+        FinishCatalogUploadRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|err| ApiError::bad_request(format!("invalid finish payload: {err}")))?
+    };
+    let password = req
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let session = {
+        let mut uploads = state.catalog_uploads.lock().await;
+        uploads.remove(&upload_id).ok_or_else(|| {
+            ApiError::not_found(format!("catalog upload session '{upload_id}' not found"))
+        })?
+    };
+
+    let path = session.guard.0.clone();
+    let summary = import_catalog_from_temp_path(&state.db, path, password).await?;
+    drop(session);
     Ok(Json(summary))
 }
 

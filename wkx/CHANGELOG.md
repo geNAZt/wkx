@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Added 4 MiB chunked catalog upload endpoints (`POST /api/v1/catalog/import/init`, `chunk/{upload_id}`, `finish/{upload_id}`) and automatic browser chunking with live upload/import progress so large (>40 MiB) `.knxprod` files succeed reliably through reverse proxies and Home Assistant Ingress.
+- Added scrollable warning container in the Import Wizard modal and updated the Vite dev proxy target to `127.0.0.1:8081`.
+
 ## 0.2.1
 
 - Added streaming `.knxprod` parsing and SQLite persistence (`parse_knxprod_streaming` -> `save_knxprod_stream`) with disk-backed multipart/remote streaming up to 512 MiB so large (>40 MiB) catalog packages import cleanly without excessive memory usage.

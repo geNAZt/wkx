@@ -26,6 +26,13 @@ use crate::ws::WsEvent;
 const IMPORT_BODY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_GROUP_HISTORY_PER_GA: usize = 100;
 
+/// Active chunked catalog upload session backed by a temporary file on disk.
+pub(crate) struct CatalogUploadSession {
+    pub(crate) guard: api::TempFileGuard,
+    pub(crate) bytes_written: usize,
+    pub(crate) created_at: std::time::Instant,
+}
+
 /// Recorded KNX GroupValue event (write, response, or read) for live values and history.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroupValueEvent {
@@ -48,6 +55,7 @@ pub struct AppState {
     pub online_catalog_cache: Arc<RwLock<Option<online_catalog::CachedCatalog>>>,
     pub dca_bridge: Arc<dca::DcaBridgeState>,
     pub mgmt_locks: Arc<Mutex<HashMap<SocketAddr, Arc<Mutex<()>>>>>,
+    pub(crate) catalog_uploads: Arc<Mutex<HashMap<String, CatalogUploadSession>>>,
 }
 
 impl AppState {
@@ -63,6 +71,7 @@ impl AppState {
             online_catalog_cache: Arc::new(RwLock::new(None)),
             dca_bridge: Arc::new(dca::DcaBridgeState::new()),
             mgmt_locks: Arc::new(Mutex::new(HashMap::new())),
+            catalog_uploads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -131,6 +140,15 @@ impl AppState {
 pub fn build_router(state: AppState) -> Router {
     let import_routes = Router::new()
         .route("/catalog/import", post(api::import_catalog))
+        .route("/catalog/import/init", post(api::init_catalog_upload))
+        .route(
+            "/catalog/import/chunk/{upload_id}",
+            post(api::append_catalog_upload_chunk),
+        )
+        .route(
+            "/catalog/import/finish/{upload_id}",
+            post(api::finish_catalog_upload),
+        )
         .route("/projects/import", post(api::import_project))
         .route("/dca/import", post(dca::import_dca_app))
         .route(
@@ -1046,5 +1064,113 @@ mod tests {
         .expect("json");
         assert_eq!(schema_json["application_id"], "M-00FA_A-002A-20-0002");
         assert_eq!(schema_json["application_name"], "Demo App v2.0");
+    }
+
+    #[tokio::test]
+    async fn chunked_catalog_upload_imports_knxprod() {
+        use std::io::Write;
+        use zip::ZipWriter;
+        use zip::write::SimpleFileOptions;
+
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let hw_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <ManufacturerData>
+    <Manufacturer RefId="M-00FA">
+      <Hardware>
+        <Hardware Id="M-00FA_H-9" Name="Chunked HW">
+          <Products>
+            <Product Id="M-00FA_H-9_P-CHK" Text="Chunked Prod" OrderNumber="CHK-1" />
+          </Products>
+          <Hardware2Programs>
+            <Hardware2Program Id="M-00FA_H-9_HP-1">
+              <ApplicationProgramRef RefId="M-00FA_A-0900-10-0001" />
+            </Hardware2Program>
+          </Hardware2Programs>
+        </Hardware>
+      </Hardware>
+    </Manufacturer>
+  </ManufacturerData>
+</KNX>"#;
+        let app_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <ManufacturerData><Manufacturer RefId="M-00FA"><ApplicationPrograms>
+    <ApplicationProgram Id="M-00FA_A-0900-10-0001" ApplicationNumber="2304" ApplicationVersion="16" MaskVersion="MV-07B0" Name="Chunked App" />
+  </ApplicationPrograms></Manufacturer></ManufacturerData>
+</KNX>"#;
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opt = SimpleFileOptions::default();
+            zip.start_file("M-00FA/Hardware.xml", opt).expect("hw");
+            zip.write_all(hw_xml).expect("write hw");
+            zip.start_file("M-00FA/M-00FA_A-0900-10-0001.xml", opt)
+                .expect("app");
+            zip.write_all(app_xml).expect("write app");
+            zip.finish().expect("finish");
+        }
+        let zip_bytes = cursor.into_inner();
+        let mid = zip_bytes.len() / 2;
+
+        let init_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/catalog/import/init")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(init_resp.status(), StatusCode::OK);
+        let init_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(init_resp.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        let upload_id = init_json["upload_id"].as_str().expect("upload_id");
+
+        for chunk in [&zip_bytes[..mid], &zip_bytes[mid..]] {
+            let chunk_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/catalog/import/chunk/{upload_id}"))
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .body(Body::from(chunk.to_vec()))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(chunk_resp.status(), StatusCode::OK);
+        }
+
+        let finish_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/catalog/import/finish/{upload_id}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(finish_resp.status(), StatusCode::OK);
+        let finish_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(finish_resp.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        assert_eq!(finish_json["products_imported"], 1);
+        assert_eq!(finish_json["applications_imported"], 1);
     }
 }

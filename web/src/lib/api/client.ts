@@ -168,10 +168,64 @@ export function importCatalogFromUrl(
   });
 }
 
-export function importKnxProd(file: File): Promise<KnxProdImportSummary> {
-  const form = new FormData();
-  form.append('file', file);
-  return requestMultipart<KnxProdImportSummary>('/api/v1/catalog/import', form);
+const CATALOG_CHUNK_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const CATALOG_CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+
+export interface CatalogUploadProgress {
+  loaded: number;
+  total: number;
+  phase: 'uploading' | 'importing';
+}
+
+export async function importKnxProd(
+  file: File,
+  opts?: {
+    password?: string;
+    onProgress?: (info: CatalogUploadProgress) => void;
+  },
+): Promise<KnxProdImportSummary> {
+  const password = opts?.password?.trim();
+  if (file.size <= CATALOG_CHUNK_THRESHOLD_BYTES) {
+    opts?.onProgress?.({ loaded: 0, total: file.size, phase: 'uploading' });
+    const form = new FormData();
+    form.append('file', file);
+    if (password && password.length > 0) {
+      form.append('password', password);
+    }
+    opts?.onProgress?.({ loaded: file.size, total: file.size, phase: 'importing' });
+    return requestMultipart<KnxProdImportSummary>('/api/v1/catalog/import', form);
+  }
+
+  const { upload_id } = await requestJson<{ upload_id: string }>(
+    '/api/v1/catalog/import/init',
+    { method: 'POST' },
+  );
+
+  for (let offset = 0; offset < file.size; offset += CATALOG_CHUNK_SIZE_BYTES) {
+    const end = Math.min(offset + CATALOG_CHUNK_SIZE_BYTES, file.size);
+    const chunk = file.slice(offset, end);
+    const resp = await fetch(
+      apiUrl(`/api/v1/catalog/import/chunk/${encodeURIComponent(upload_id)}`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: chunk,
+      },
+    );
+    if (!resp.ok) {
+      throw await parseError(resp);
+    }
+    opts?.onProgress?.({ loaded: end, total: file.size, phase: 'uploading' });
+  }
+
+  opts?.onProgress?.({ loaded: file.size, total: file.size, phase: 'importing' });
+  return requestJson<KnxProdImportSummary>(
+    `/api/v1/catalog/import/finish/${encodeURIComponent(upload_id)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(password ? { password } : {}),
+    },
+  );
 }
 
 export function listProjects(): Promise<ProjectSummary[]> {

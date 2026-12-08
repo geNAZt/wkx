@@ -1,5 +1,5 @@
 name: "wkx — KNX Engineering & Commissioning"
-version: "0.2.1"
+version: "0.2.2"
 slug: "wkx"
 description: "Self-hosted KNX engineering, parameter editing, DCA runtime, and commissioning UI"
 url: "https://github.com/geNAZt/wkx"
