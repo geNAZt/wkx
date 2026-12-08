@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- Added support for importing legacy ETS2/ETS3 `.vd1`–`.vd5` and `.vd_` (`EX-IM`) product database files across `wkx-catalog`, `wkx-server` (REST API & CLI `import`/`compile`), and the Web UI Import Wizard, including automatic ZipCrypto decryption (`Orleander`, `Felidae`, or user-supplied password), CP1252/UTF-8 decoding, `s19_block` segments and `<LoadProcedures>` synthesis, bitfield parameter packing, and conditional `<Dynamic>` evaluation.
+
 ## 0.1.5
 
 - Made view-level left panes (Devices topology tree, Group Addresses 3-level hierarchy, Floor Plan device palette, and Device Inspector parameter categories) collapsible to a slim vertical rail with persisted state in `localStorage`.

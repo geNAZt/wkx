@@ -5,6 +5,7 @@ pub mod knxproj;
 pub mod knxproj_export;
 pub mod master;
 pub mod model;
+pub mod vd;
 mod xml_util;
 
 pub use error::CatalogError;
@@ -18,6 +19,7 @@ pub use knxproj_export::{
 };
 pub use master::parse_master_xml;
 pub use model::*;
+pub use vd::{is_vd_archive, parse_catalog_archive, parse_vd};
 
 #[cfg(test)]
 mod tests {

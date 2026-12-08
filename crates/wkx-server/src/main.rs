@@ -52,20 +52,20 @@ enum Command {
         #[arg(long, default_value_t = 3000)]
         timeout_ms: u64,
     },
-    /// Import a .knxprod or .knxproj archive into the SQLite database
+    /// Import a .knxprod, .vd1-.vd5, or .knxproj archive into the SQLite database
     Import {
-        /// Path to a .knxprod or .knxproj file
+        /// Path to a .knxprod, .vd1-.vd5, or .knxproj file
         path: PathBuf,
-        /// Optional password for encrypted .knxproj files
+        /// Optional password for encrypted .knxproj or .vd* files
         #[arg(long)]
         password: Option<String>,
         /// Refresh master/catalog tables only without overwriting projects or devices
         #[arg(long, default_value_t = false)]
         catalog_only: bool,
     },
-    /// Compile offline memory images for all applications inside a .knxprod
+    /// Compile offline memory images for all applications inside a .knxprod or .vd1-.vd5
     Compile {
-        /// Path to a .knxprod file
+        /// Path to a .knxprod or .vd1-.vd5 file
         path: PathBuf,
     },
     /// Read a KNX device's MaskVersion (read-only A_DeviceDescriptor_Read)
@@ -180,16 +180,25 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_default();
 
             match ext.as_str() {
-                "knxprod" => {
+                "knxprod" | "vd1" | "vd2" | "vd3" | "vd4" | "vd5" | "vd_" => {
                     let path_clone = path.clone();
+                    let pw_clone = password.clone();
                     let archive = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                         let file = std::fs::File::open(&path_clone)?;
-                        Ok(wkx_catalog::parse_knxprod(file)?)
+                        Ok(wkx_catalog::parse_catalog_archive(
+                            file,
+                            pw_clone.as_deref(),
+                        )?)
                     })
                     .await??;
 
                     let summary = db.save_knxprod(&archive).await?;
-                    print_catalog_import_summary("Imported .knxprod", &summary);
+                    let label = if ext == "knxprod" {
+                        "Imported .knxprod"
+                    } else {
+                        "Imported .vd* catalog"
+                    };
+                    print_catalog_import_summary(label, &summary);
                     for prod in &archive.products {
                         println!(
                             "  Product: {} ({}) app={}",
@@ -233,7 +242,7 @@ async fn main() -> anyhow::Result<()> {
                 }
                 _ => {
                     bail!(
-                        "unsupported file extension '.{ext}' for '{}'; expected .knxprod, .knxproj, or an ETS6 project directory",
+                        "unsupported file extension '.{ext}' for '{}'; expected .knxprod, .vd1-.vd5, .knxproj, or an ETS6 project directory",
                         path.display()
                     );
                 }
@@ -243,7 +252,7 @@ async fn main() -> anyhow::Result<()> {
             let path_clone = path.clone();
             let archive = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 let file = std::fs::File::open(&path_clone)?;
-                Ok(wkx_catalog::parse_knxprod(file)?)
+                Ok(wkx_catalog::parse_catalog_archive(file, None)?)
             })
             .await??;
 

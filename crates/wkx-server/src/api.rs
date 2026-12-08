@@ -322,29 +322,42 @@ pub async fn import_catalog(
     mut multipart: Multipart,
 ) -> Result<Json<KnxProdImportSummary>, ApiError> {
     let mut file_bytes: Option<Vec<u8>> = None;
+    let mut password: Option<String> = None;
 
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|err| ApiError::bad_request(format!("multipart error: {err}")))?
     {
-        if field.name() == Some("file") {
-            let bytes = field
-                .bytes()
-                .await
-                .map_err(|err| ApiError::bad_request(format!("failed reading file: {err}")))?;
-            file_bytes = Some(bytes.to_vec());
-            break;
+        match field.name() {
+            Some("file") => {
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|err| ApiError::bad_request(format!("failed reading file: {err}")))?;
+                file_bytes = Some(bytes.to_vec());
+            }
+            Some("password") => {
+                let text = field.text().await.map_err(|err| {
+                    ApiError::bad_request(format!("failed reading password: {err}"))
+                })?;
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() {
+                    password = Some(trimmed);
+                }
+            }
+            _ => {}
         }
     }
 
     let bytes =
         file_bytes.ok_or_else(|| ApiError::bad_request("missing multipart 'file' field"))?;
 
-    let archive =
-        tokio::task::spawn_blocking(move || wkx_catalog::parse_knxprod(Cursor::new(bytes)))
-            .await
-            .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
+    let archive = tokio::task::spawn_blocking(move || {
+        wkx_catalog::parse_catalog_archive(Cursor::new(bytes), password.as_deref())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
 
     let summary = state.db.save_knxprod(&archive).await?;
     Ok(Json(summary))

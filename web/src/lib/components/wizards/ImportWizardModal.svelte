@@ -127,7 +127,7 @@
               }}
             >
               <div>
-                <div class="choice-title">Device Catalog (`.knxprod`)</div>
+                <div class="choice-title">Device Catalog (`.knxprod`, `.vd1`–`.vd5`)</div>
                 <div class="muted" style="font-size: 12.5px;">
                   Adds manufacturer product definitions so you can add new devices.
                 </div>
@@ -170,7 +170,11 @@
             </span>
             <div>
               <strong>
-                {busy ? 'Importing file...' : `Drop your .${kind} file here`}
+                {busy
+                  ? 'Importing file...'
+                  : kind === 'knxproj'
+                    ? 'Drop your .knxproj file here'
+                    : 'Drop your .knxprod / .vd* file here'}
               </strong>
               <div class="muted" style="font-size: 12px; margin-top: 2px;">
                 or choose a file from your computer
@@ -179,7 +183,7 @@
             <input
               bind:this={fileInput}
               type="file"
-              accept={kind === 'knxproj' ? '.knxproj' : '.knxprod'}
+              accept={kind === 'knxproj' ? '.knxproj' : '.knxprod,.vd1,.vd2,.vd3,.vd4,.vd5,.vd_'}
               hidden
               onchange={(e) => {
                 const file = e.currentTarget.files?.[0];
@@ -193,7 +197,7 @@
               disabled={busy}
               onclick={() => fileInput?.click()}
             >
-              {busy ? 'Uploading...' : `Browse .${kind}`}
+              {busy ? 'Uploading...' : kind === 'knxproj' ? 'Browse .knxproj' : 'Browse .knxprod / .vd*'}
             </button>
           </div>
 
