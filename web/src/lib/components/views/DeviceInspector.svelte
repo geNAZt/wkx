@@ -9,6 +9,7 @@
     getDeviceSchema,
     getLatestGroupValues,
     identifyDevice,
+    listCatalogApplications,
     listDeviceLinks,
     patchDeviceParameters,
     readDeviceLive,
@@ -17,8 +18,10 @@
     setDeviceComObjectFlags,
     setDeviceLink,
     startBusMonitor,
+    updateDevice,
   } from '../../api/client';
   import type {
+    CatalogApplicationSummary,
     ComObjectFlags,
     CommissioningJob,
     DeviceDcaInfo,
@@ -94,6 +97,15 @@
   let liveSyncStatus = $state<'idle' | 'synced' | 'offline'>('idle');
   let liveSyncError = $state<string | null>(null);
 
+  // Application version switcher modal state
+  let appSwitchOpen = $state(false);
+  let catalogApps = $state.raw<CatalogApplicationSummary[]>([]);
+  let loadingApps = $state(false);
+  let appSwitchSearch = $state('');
+  let selectedAppId = $state<string | null>(null);
+  let switchingApp = $state(false);
+  let appSwitchError = $state<string | null>(null);
+
   // Quick-link & drag-drop state
   let gaTrayOpen = $state(false);
   let gaSearch = $state('');
@@ -128,6 +140,8 @@
     deletingDevice = false;
     liveSyncStatus = 'idle';
     liveSyncError = null;
+    appSwitchOpen = false;
+    appSwitchError = null;
     error = null;
     notice = null;
     activeChannelId = null;
@@ -662,6 +676,82 @@
     }
   }
 
+  function formatAppVersion(v: number | null): string {
+    if (v === null || v === undefined) return '—';
+    return `v${Math.floor(v / 16)}.${v % 16}`;
+  }
+
+  async function openAppSwitcher() {
+    appSwitchOpen = true;
+    appSwitchError = null;
+    appSwitchSearch = '';
+    selectedAppId = device.application_program_id;
+    loadingApps = true;
+    try {
+      catalogApps = await listCatalogApplications();
+    } catch (e) {
+      appSwitchError = e instanceof Error ? e.message : String(e);
+    } finally {
+      loadingApps = false;
+    }
+  }
+
+  async function handleConfirmAppSwitch() {
+    if (!selectedAppId || selectedAppId === device.application_program_id || switchingApp) return;
+    switchingApp = true;
+    appSwitchError = null;
+    try {
+      await updateDevice(device.id, { application_program_id: selectedAppId });
+      appSwitchOpen = false;
+      notice = `Switched application program to ${selectedAppId}`;
+      onTopologyChanged?.();
+      await loadDeviceDetails(device.id);
+    } catch (e) {
+      appSwitchError = e instanceof Error ? e.message : String(e);
+    } finally {
+      switchingApp = false;
+    }
+  }
+
+  const currentCatalogApp = $derived(
+    catalogApps.find((a) => a.id === device.application_program_id) ?? null,
+  );
+
+  const appSwitchGroups = $derived.by(() => {
+    const q = appSwitchSearch.trim().toLowerCase();
+    const filtered = q
+      ? catalogApps.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            a.id.toLowerCase().includes(q) ||
+            a.mask_version.toLowerCase().includes(q) ||
+            formatAppVersion(a.application_version).toLowerCase().includes(q),
+        )
+      : catalogApps;
+
+    const cur = currentCatalogApp;
+    const sameProgram: CatalogApplicationSummary[] = [];
+    const sameMfr: CatalogApplicationSummary[] = [];
+    const others: CatalogApplicationSummary[] = [];
+
+    for (const app of filtered) {
+      if (
+        cur &&
+        app.manufacturer_id === cur.manufacturer_id &&
+        cur.application_number !== null &&
+        app.application_number === cur.application_number
+      ) {
+        sameProgram.push(app);
+      } else if (cur && app.manufacturer_id === cur.manufacturer_id) {
+        sameMfr.push(app);
+      } else {
+        others.push(app);
+      }
+    }
+
+    return { sameProgram, sameMfr, others };
+  });
+
   function handleCoDrop(e: DragEvent, co: EvaluatedComObject) {
     e.preventDefault();
     dragOverComObjectId = null;
@@ -703,9 +793,24 @@
             </span>
           {/if}
         </div>
-        {#if schema && schema.application_name !== displayTitle}
-          <div class="inspector-meta muted">{schema.application_name}</div>
-        {/if}
+        <div class="inspector-meta-row">
+          {#if schema}
+            <span class="muted">
+              {schema.application_name} · Mask <span class="mono">{schema.mask_version}</span>
+            </span>
+          {:else if device.application_program_id}
+            <span class="muted mono">{device.application_program_id}</span>
+          {:else}
+            <span class="muted">No application program assigned</span>
+          {/if}
+          <button
+            type="button"
+            class="btn-link-inline"
+            onclick={() => void openAppSwitcher()}
+          >
+            {device.application_program_id ? 'Switch version' : 'Assign application'}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -1408,6 +1513,179 @@
       latestGroupValues = { ...latestGroupValues, [ev.destination]: ev };
     }}
   />
+
+  {#if appSwitchOpen}
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget && !switchingApp) appSwitchOpen = false;
+      }}
+    >
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Switch Application Version">
+        <header class="modal-header">
+          <div>
+            <h2 class="modal-title">
+              Switch Application · <span class="mono">{device.individual_address}</span>
+            </h2>
+            <div class="muted" style="font-size: 12.5px; margin-top: 2px;">
+              Choose an installed application program version for {displayTitle}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            aria-label="Close"
+            disabled={switchingApp}
+            onclick={() => (appSwitchOpen = false)}
+          >
+            <Icon name="x" size={16} />
+          </button>
+        </header>
+
+        <div class="modal-body" style="gap: 12px;">
+          <input
+            class="input"
+            type="search"
+            placeholder="Filter by application name, ID, version, or mask (e.g. 07B0)..."
+            bind:value={appSwitchSearch}
+          />
+
+          {#if appSwitchError}
+            <div class="banner banner-error">{appSwitchError}</div>
+          {/if}
+
+          {#if loadingApps}
+            <div class="muted" style="padding: 18px 0;">Loading installed catalog applications...</div>
+          {:else if catalogApps.length === 0}
+            <div class="muted" style="padding: 18px 0;">
+              No catalog applications imported yet. Import a `.knxprod` or `.vd*` file first.
+            </div>
+          {:else}
+            <div class="app-switch-list">
+              {#if appSwitchGroups.sameProgram.length > 0}
+                <div class="micro-label" style="margin: 4px 0;">Versions of this application</div>
+                {#each appSwitchGroups.sameProgram as app (app.id)}
+                  <button
+                    type="button"
+                    class="choice-card"
+                    class:selected={selectedAppId === app.id}
+                    onclick={() => (selectedAppId = app.id)}
+                  >
+                    <div style="min-width: 0;">
+                      <div class="choice-title">
+                        {app.name}
+                        <span class="pill pill-cyan mono" style="margin-left: 6px;">
+                          {formatAppVersion(app.application_version)}
+                        </span>
+                        <span class="pill mono" style="margin-left: 4px;">{app.mask_version}</span>
+                        {#if app.id === device.application_program_id}
+                          <span class="pill pill-green" style="margin-left: 4px;">Current</span>
+                        {/if}
+                        {#if app.has_dca_or_plugin}
+                          <span class="pill pill-amber" style="margin-left: 4px;">DCA</span>
+                        {/if}
+                      </div>
+                      <div class="muted mono" style="font-size: 11.5px; margin-top: 2px;">
+                        {app.id}
+                      </div>
+                    </div>
+                  </button>
+                {/each}
+              {/if}
+
+              {#if appSwitchGroups.sameMfr.length > 0}
+                <div class="micro-label" style="margin: 8px 0 4px;">Same manufacturer</div>
+                {#each appSwitchGroups.sameMfr as app (app.id)}
+                  <button
+                    type="button"
+                    class="choice-card"
+                    class:selected={selectedAppId === app.id}
+                    onclick={() => (selectedAppId = app.id)}
+                  >
+                    <div style="min-width: 0;">
+                      <div class="choice-title">
+                        {app.name}
+                        <span class="pill mono" style="margin-left: 6px;">
+                          {formatAppVersion(app.application_version)}
+                        </span>
+                        <span class="pill mono" style="margin-left: 4px;">{app.mask_version}</span>
+                        {#if app.id === device.application_program_id}
+                          <span class="pill pill-green" style="margin-left: 4px;">Current</span>
+                        {/if}
+                      </div>
+                      <div class="muted mono" style="font-size: 11.5px; margin-top: 2px;">
+                        {app.id}
+                      </div>
+                    </div>
+                  </button>
+                {/each}
+              {/if}
+
+              {#if appSwitchGroups.others.length > 0}
+                <div class="micro-label" style="margin: 8px 0 4px;">
+                  {appSwitchGroups.sameProgram.length > 0 || appSwitchGroups.sameMfr.length > 0
+                    ? 'Other installed applications'
+                    : 'Installed applications'}
+                </div>
+                {#each appSwitchGroups.others as app (app.id)}
+                  <button
+                    type="button"
+                    class="choice-card"
+                    class:selected={selectedAppId === app.id}
+                    onclick={() => (selectedAppId = app.id)}
+                  >
+                    <div style="min-width: 0;">
+                      <div class="choice-title">
+                        {app.name}
+                        <span class="pill mono" style="margin-left: 6px;">
+                          {formatAppVersion(app.application_version)}
+                        </span>
+                        <span class="pill mono" style="margin-left: 4px;">{app.mask_version}</span>
+                        {#if app.id === device.application_program_id}
+                          <span class="pill pill-green" style="margin-left: 4px;">Current</span>
+                        {/if}
+                      </div>
+                      <div class="muted mono" style="font-size: 11.5px; margin-top: 2px;">
+                        {app.id}
+                      </div>
+                    </div>
+                  </button>
+                {/each}
+              {/if}
+
+              {#if appSwitchGroups.sameProgram.length === 0 && appSwitchGroups.sameMfr.length === 0 && appSwitchGroups.others.length === 0}
+                <div class="muted" style="padding: 12px 0;">No applications match "{appSwitchSearch}".</div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        <footer class="modal-footer">
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={switchingApp}
+            onclick={() => (appSwitchOpen = false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={
+              switchingApp ||
+              !selectedAppId ||
+              selectedAppId === device.application_program_id
+            }
+            onclick={() => void handleConfirmAppSwitch()}
+          >
+            {switchingApp ? 'Switching...' : 'Switch Application'}
+          </button>
+        </footer>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1478,8 +1756,38 @@
     letter-spacing: -0.015em;
   }
 
-  .inspector-meta {
+  .inspector-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
     font-size: 12.5px;
+  }
+
+  .btn-link-inline {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent-text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .btn-link-inline:hover {
+    opacity: 0.85;
+  }
+
+  .app-switch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
   }
 
   .header-cta {

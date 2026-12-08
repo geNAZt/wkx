@@ -10,17 +10,52 @@ use crate::error::CatalogError;
 use crate::master::parse_master_xml;
 use crate::model::{
     ApplicationProgramRecord, ComObjectDef, ComObjectRefDef, HardwareRecord, HardwareToProgram,
-    KnxProdArchive, MemorySegment, MemorySegmentKind, ParameterDef, ParameterEnumOption,
-    ParameterRefDef, ParameterTypeDef, ParameterTypeKind, ProductRecord,
+    KnxProdArchive, MasterData, MemorySegment, MemorySegmentKind, ParameterDef,
+    ParameterEnumOption, ParameterRefDef, ParameterTypeDef, ParameterTypeKind, ProductRecord,
 };
 use crate::xml_util::{
     attr_bool, attr_opt, attr_or_empty, capture_element_xml, parse_mask_version_ref, strip_utf8_bom,
 };
 
-/// Parses a `.knxprod` ZIP archive using streaming XML readers.
+const STREAM_BUF_CAPACITY: usize = 256 * 1024;
+
+/// Parses a `.knxprod` ZIP archive into an in-memory [`KnxProdArchive`].
 pub fn parse_knxprod<R: Read + Seek>(reader: R) -> Result<KnxProdArchive, CatalogError> {
-    let mut zip = ZipArchive::new(reader)?;
     let mut archive = KnxProdArchive::default();
+    parse_knxprod_streaming(
+        reader,
+        |master| {
+            archive.master_data = Some(master);
+            Ok(())
+        },
+        |hw, prods| {
+            archive.hardware.extend(hw);
+            archive.products.extend(prods);
+            Ok(())
+        },
+        |app| {
+            archive.applications.push(app);
+            Ok(())
+        },
+    )?;
+    Ok(archive)
+}
+
+/// Streams a `.knxprod` ZIP archive entry-by-entry so large multi-application packages
+/// only keep a single parsed `ApplicationProgramRecord` in memory at a time.
+pub fn parse_knxprod_streaming<R, FMaster, FProd, FApp>(
+    reader: R,
+    mut on_master: FMaster,
+    mut on_products: FProd,
+    mut on_app: FApp,
+) -> Result<(), CatalogError>
+where
+    R: Read + Seek,
+    FMaster: FnMut(MasterData) -> Result<(), CatalogError>,
+    FProd: FnMut(Vec<HardwareRecord>, Vec<ProductRecord>) -> Result<(), CatalogError>,
+    FApp: FnMut(ApplicationProgramRecord) -> Result<(), CatalogError>,
+{
+    let mut zip = ZipArchive::new(reader)?;
 
     let mut binary_plugin_hint: Option<String> = None;
     let mut master_idx: Option<usize> = None;
@@ -28,7 +63,7 @@ pub fn parse_knxprod<R: Read + Seek>(reader: R) -> Result<KnxProdArchive, Catalo
     let mut app_indices: Vec<usize> = Vec::new();
 
     for i in 0..zip.len() {
-        let file = zip.by_index(i)?;
+        let file = zip.by_index_raw(i)?;
         if file.is_dir() {
             continue;
         }
@@ -53,29 +88,40 @@ pub fn parse_knxprod<R: Read + Seek>(reader: R) -> Result<KnxProdArchive, Catalo
 
     if let Some(idx) = master_idx {
         let file = zip.by_index(idx)?;
-        archive.master_data = Some(parse_master_xml(BufReader::new(file))?);
+        let master = parse_master_xml(BufReader::with_capacity(STREAM_BUF_CAPACITY, file))?;
+        on_master(master)?;
     }
+
+    let mut saw_any_item = false;
 
     for idx in hardware_indices {
         let file = zip.by_index(idx)?;
-        let (hw, prods) = parse_hardware_xml(BufReader::new(file))?;
-        archive.hardware.extend(hw);
-        archive.products.extend(prods);
+        let (hw, prods) = parse_hardware_xml(BufReader::with_capacity(STREAM_BUF_CAPACITY, file))?;
+        if !hw.is_empty() || !prods.is_empty() {
+            saw_any_item = true;
+        }
+        on_products(hw, prods)?;
     }
 
     for idx in app_indices {
         let file = zip.by_index(idx)?;
-        let apps = parse_application_xml(BufReader::new(file), binary_plugin_hint.as_deref())?;
-        archive.applications.extend(apps);
+        let apps = parse_application_xml(
+            BufReader::with_capacity(STREAM_BUF_CAPACITY, file),
+            binary_plugin_hint.as_deref(),
+        )?;
+        for app in apps {
+            saw_any_item = true;
+            on_app(app)?;
+        }
     }
 
-    if archive.hardware.is_empty() && archive.applications.is_empty() {
+    if !saw_any_item {
         return Err(CatalogError::InvalidArchive(
             "archive does not contain Hardware.xml or ApplicationProgram XML".to_string(),
         ));
     }
 
-    Ok(archive)
+    Ok(())
 }
 
 pub(crate) fn is_application_xml_path(name: &str) -> bool {
@@ -892,6 +938,100 @@ mod tests {
                 .dca_plugin_reason
                 .as_deref()
                 .is_some_and(|r| r.contains("RequiresExternalSoftware"))
+        );
+    }
+
+    #[test]
+    fn streaming_parser_emits_master_products_and_apps_sequentially() {
+        use std::io::Write;
+        use zip::ZipWriter;
+        use zip::write::SimpleFileOptions;
+
+        let master_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <MasterData Version="232">
+    <Manufacturers>
+      <Manufacturer Id="M-00FA" KnxManufacturerId="250" Name="Demo" />
+    </Manufacturers>
+  </MasterData>
+</KNX>"#;
+        let hw_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <ManufacturerData>
+    <Manufacturer RefId="M-00FA">
+      <Hardware>
+        <Hardware Id="M-00FA_H-1" Name="HW">
+          <Products>
+            <Product Id="M-00FA_H-1_P-1" Text="Prod 1" OrderNumber="P-1" />
+          </Products>
+          <Hardware2Programs>
+            <Hardware2Program Id="M-00FA_H-1_HP-1">
+              <ApplicationProgramRef RefId="M-00FA_A-0100-10-0001" />
+            </Hardware2Program>
+          </Hardware2Programs>
+        </Hardware>
+      </Hardware>
+    </Manufacturer>
+  </ManufacturerData>
+</KNX>"#;
+        let app1_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <ManufacturerData><Manufacturer RefId="M-00FA"><ApplicationPrograms>
+    <ApplicationProgram Id="M-00FA_A-0100-10-0001" ApplicationNumber="256" ApplicationVersion="16" MaskVersion="MV-07B0" Name="App v1.0" />
+  </ApplicationPrograms></Manufacturer></ManufacturerData>
+</KNX>"#;
+        let app2_xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/20">
+  <ManufacturerData><Manufacturer RefId="M-00FA"><ApplicationPrograms>
+    <ApplicationProgram Id="M-00FA_A-0100-20-0002" ApplicationNumber="256" ApplicationVersion="32" MaskVersion="MV-07B0" Name="App v2.0" />
+  </ApplicationPrograms></Manufacturer></ManufacturerData>
+</KNX>"#;
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opt = SimpleFileOptions::default();
+            for (name, bytes) in [
+                ("knx_master.xml", &master_xml[..]),
+                ("M-00FA/Hardware.xml", &hw_xml[..]),
+                ("M-00FA/M-00FA_A-0100-10-0001.xml", &app1_xml[..]),
+                ("M-00FA/M-00FA_A-0100-20-0002.xml", &app2_xml[..]),
+            ] {
+                zip.start_file(name, opt).expect("start");
+                zip.write_all(bytes).expect("write");
+            }
+            zip.finish().expect("finish");
+        }
+        cursor.set_position(0);
+
+        let mut master_count = 0usize;
+        let mut prod_count = 0usize;
+        let mut app_ids = Vec::new();
+        parse_knxprod_streaming(
+            cursor,
+            |m| {
+                master_count += m.manufacturers.len();
+                Ok(())
+            },
+            |_hw, prods| {
+                prod_count += prods.len();
+                Ok(())
+            },
+            |app| {
+                app_ids.push(app.id);
+                Ok(())
+            },
+        )
+        .expect("stream parse");
+
+        assert_eq!(master_count, 1);
+        assert_eq!(prod_count, 1);
+        assert_eq!(
+            app_ids,
+            vec![
+                "M-00FA_A-0100-10-0001".to_string(),
+                "M-00FA_A-0100-20-0002".to_string()
+            ]
         );
     }
 }

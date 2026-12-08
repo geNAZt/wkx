@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, Seek, SeekFrom};
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -9,9 +11,10 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, timeout_at};
 use wkx_catalog::{
-    ApplicationProgramRecord, ExportArea, ExportComObject, ExportComObjectFlags,
+    ApplicationProgramRecord, CatalogError, ExportArea, ExportComObject, ExportComObjectFlags,
     ExportComObjectLink, ExportDevice, ExportDpt, ExportGroupAddress, ExportLine,
     ExportManufacturer, ExportProduct, ExportProjectData, MemorySegmentKind,
 };
@@ -20,10 +23,10 @@ use wkx_compiler::{
     decode_parameters_from_segments, diff_images, evaluate_dynamic,
 };
 use wkx_db::{
-    CatalogProductRow, CommissioningJobRecord, CreateDeviceInput, DeviceLinkRecord, DeviceRecord,
-    GroupAddressLinkUsage, GroupAddressRecord, KnxProdImportSummary, KnxProjImportSummary,
-    MergeProjectsSummary, ProjectSummary, ProjectTopology, TopologyAreaRecord, TopologyLineRecord,
-    UpdateDeviceInput,
+    CatalogApplicationSummary, CatalogProductRow, CatalogStreamItem, CommissioningJobRecord,
+    CreateDeviceInput, DeviceLinkRecord, DeviceRecord, GroupAddressLinkUsage, GroupAddressRecord,
+    KnxProdImportSummary, KnxProjImportSummary, MergeProjectsSummary, ProjectSummary,
+    ProjectTopology, TopologyAreaRecord, TopologyLineRecord, UpdateDeviceInput,
 };
 use wkx_knx::{
     Apdu, BusTelegram, CemiDestination, CemiFrame, CemiMessageCode, DiscoveredGateway,
@@ -105,6 +108,7 @@ pub struct UpdateDeviceRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub product_ref_id: Option<String>,
+    pub application_program_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,25 +321,109 @@ pub async fn test_gateway_connection(
     Ok(Json(result))
 }
 
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// RAII guard removing a temporary upload/download file when dropped.
+pub(crate) struct TempFileGuard(pub(crate) PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) async fn create_temp_import_file(
+    prefix: &str,
+) -> Result<(TempFileGuard, tokio::fs::File), ApiError> {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("{prefix}_{}_{}.tmp", std::process::id(), seq));
+    let file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .await
+        .map_err(|err| ApiError::internal(format!("failed creating temporary file: {err}")))?;
+    Ok((TempFileGuard(path), file))
+}
+
+pub(crate) async fn import_knxprod_file_streaming(
+    db: &wkx_db::Database,
+    file: std::fs::File,
+) -> Result<KnxProdImportSummary, ApiError> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<CatalogStreamItem>(4);
+    let parse_handle = tokio::task::spawn_blocking(move || -> Result<(), CatalogError> {
+        let send_err = || CatalogError::InvalidArchive("catalog import stream closed".to_string());
+        wkx_catalog::parse_knxprod_streaming(
+            file,
+            |master| {
+                tx.blocking_send(CatalogStreamItem::Master(master))
+                    .map_err(|_| send_err())
+            },
+            |_hw, prods| {
+                if prods.is_empty() {
+                    return Ok(());
+                }
+                tx.blocking_send(CatalogStreamItem::Products(prods))
+                    .map_err(|_| send_err())
+            },
+            |app| {
+                tx.blocking_send(CatalogStreamItem::Application(Box::new(app)))
+                    .map_err(|_| send_err())
+            },
+        )?;
+        tx.blocking_send(CatalogStreamItem::Commit)
+            .map_err(|_| send_err())
+    });
+
+    let (db_res, parse_res) = tokio::join!(db.save_knxprod_stream(rx), parse_handle);
+    let parse_result = parse_res
+        .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))?;
+
+    match (db_res, parse_result) {
+        (Ok(summary), Ok(())) => Ok(summary),
+        (Err(wkx_db::DbError::StreamAborted), Err(cat_err)) => Err(ApiError::from(cat_err)),
+        (Err(db_err), _) => Err(ApiError::from(db_err)),
+        (Ok(_), Err(cat_err)) => Err(ApiError::from(cat_err)),
+    }
+}
+
 pub async fn import_catalog(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<KnxProdImportSummary>, ApiError> {
-    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut temp_guard: Option<TempFileGuard> = None;
+    let mut total_bytes: usize = 0;
     let mut password: Option<String> = None;
 
-    while let Some(field) = multipart
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|err| ApiError::bad_request(format!("multipart error: {err}")))?
     {
         match field.name() {
             Some("file") => {
-                let bytes = field
-                    .bytes()
+                let (guard, mut file) = create_temp_import_file("wkx_catalog_upload").await?;
+                while let Some(chunk) = field
+                    .chunk()
                     .await
-                    .map_err(|err| ApiError::bad_request(format!("failed reading file: {err}")))?;
-                file_bytes = Some(bytes.to_vec());
+                    .map_err(|err| ApiError::bad_request(format!("failed reading file: {err}")))?
+                {
+                    total_bytes = total_bytes.saturating_add(chunk.len());
+                    if total_bytes > crate::IMPORT_BODY_LIMIT_BYTES {
+                        return Err(ApiError::bad_request(format!(
+                            "catalog archive exceeds {} MiB limit",
+                            crate::IMPORT_BODY_LIMIT_BYTES / (1024 * 1024)
+                        )));
+                    }
+                    file.write_all(&chunk).await.map_err(|err| {
+                        ApiError::internal(format!("failed buffering upload to temp file: {err}"))
+                    })?;
+                }
+                file.flush().await.map_err(|err| {
+                    ApiError::internal(format!("failed flushing upload temp file: {err}"))
+                })?;
+                temp_guard = Some(guard);
             }
             Some("password") => {
                 let text = field.text().await.map_err(|err| {
@@ -350,16 +438,32 @@ pub async fn import_catalog(
         }
     }
 
-    let bytes =
-        file_bytes.ok_or_else(|| ApiError::bad_request("missing multipart 'file' field"))?;
+    let guard =
+        temp_guard.ok_or_else(|| ApiError::bad_request("missing multipart 'file' field"))?;
+    let path = guard.0.clone();
 
-    let archive = tokio::task::spawn_blocking(move || {
-        wkx_catalog::parse_catalog_archive(Cursor::new(bytes), password.as_deref())
+    let (mut std_file, is_vd) = tokio::task::spawn_blocking(move || -> Result<_, CatalogError> {
+        let mut f = std::fs::File::open(&path)?;
+        let is_vd = wkx_catalog::is_vd_archive(&mut f)?;
+        f.seek(SeekFrom::Start(0))?;
+        Ok((f, is_vd))
     })
     .await
-    .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
+    .map_err(|err| ApiError::internal(format!("catalog probe task failed: {err}")))??;
 
-    let summary = state.db.save_knxprod(&archive).await?;
+    let summary = if is_vd {
+        let archive = tokio::task::spawn_blocking(move || {
+            std_file.seek(SeekFrom::Start(0))?;
+            wkx_catalog::parse_vd(std_file, password.as_deref())
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
+        state.db.save_knxprod(&archive).await?
+    } else {
+        import_knxprod_file_streaming(&state.db, std_file).await?
+    };
+
+    drop(guard);
     Ok(Json(summary))
 }
 
@@ -368,6 +472,23 @@ pub async fn list_catalog_products(
 ) -> Result<Json<Vec<CatalogProductRow>>, ApiError> {
     let products = state.db.list_catalog_products().await?;
     Ok(Json(products))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CatalogApplicationsQuery {
+    pub manufacturer_id: Option<String>,
+    pub application_number: Option<i64>,
+}
+
+pub async fn list_catalog_applications(
+    State(state): State<AppState>,
+    Query(query): Query<CatalogApplicationsQuery>,
+) -> Result<Json<Vec<CatalogApplicationSummary>>, ApiError> {
+    let apps = state
+        .db
+        .list_catalog_applications(query.manufacturer_id.as_deref(), query.application_number)
+        .await?;
+    Ok(Json(apps))
 }
 
 #[derive(Debug, Deserialize)]
@@ -401,9 +522,87 @@ pub async fn import_online_catalog(
     State(state): State<AppState>,
     Json(req): Json<ImportOnlineCatalogRequest>,
 ) -> Result<Json<KnxProdImportSummary>, ApiError> {
-    let archive =
-        crate::online_catalog::download_and_parse_knxprod(&state.http_client, &req.url).await?;
-    let summary = state.db.save_knxprod(&archive).await?;
+    let guard = crate::online_catalog::download_to_temp_file(&state.http_client, &req.url).await?;
+    let downloaded_path = guard.0.clone();
+
+    enum PreparedCatalogFile {
+        Direct(std::fs::File),
+        ExtractedNested(TempFileGuard, std::fs::File),
+    }
+
+    let prepared = tokio::task::spawn_blocking(move || -> Result<PreparedCatalogFile, ApiError> {
+        let mut f = std::fs::File::open(&downloaded_path)
+            .map_err(|err| ApiError::internal(format!("failed opening downloaded file: {err}")))?;
+        let mut is_knxprod = false;
+        if let Ok(mut zip) = zip::ZipArchive::new(&mut f) {
+            for i in 0..zip.len() {
+                let entry = zip.by_index_raw(i).map_err(|err| {
+                    ApiError::bad_request(format!("failed reading downloaded zip entry: {err}"))
+                })?;
+                let lower = entry.name().to_ascii_lowercase();
+                if lower == "hardware.xml"
+                    || lower.ends_with("/hardware.xml")
+                    || (lower.ends_with(".xml") && lower.contains("_a-"))
+                {
+                    is_knxprod = true;
+                    break;
+                }
+            }
+            if !is_knxprod {
+                for i in 0..zip.len() {
+                    let mut entry = zip.by_index(i).map_err(|err| {
+                        ApiError::bad_request(format!("failed reading downloaded zip entry: {err}"))
+                    })?;
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    if entry.name().to_ascii_lowercase().ends_with(".knxprod") {
+                        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+                        let nested_path = std::env::temp_dir().join(format!(
+                            "wkx_nested_{}_{}.tmp",
+                            std::process::id(),
+                            seq
+                        ));
+                        let nested_guard = TempFileGuard(nested_path.clone());
+                        let mut out = std::fs::OpenOptions::new()
+                            .create_new(true)
+                            .read(true)
+                            .write(true)
+                            .open(&nested_path)
+                            .map_err(|err| {
+                                ApiError::internal(format!(
+                                    "failed creating nested temp file: {err}"
+                                ))
+                            })?;
+                        std::io::copy(&mut entry, &mut out).map_err(|err| {
+                            ApiError::bad_request(format!(
+                                "failed extracting nested .knxprod: {err}"
+                            ))
+                        })?;
+                        out.seek(SeekFrom::Start(0)).map_err(|err| {
+                            ApiError::internal(format!("failed rewinding nested temp file: {err}"))
+                        })?;
+                        return Ok(PreparedCatalogFile::ExtractedNested(nested_guard, out));
+                    }
+                }
+            }
+        }
+        f.seek(SeekFrom::Start(0))
+            .map_err(|err| ApiError::internal(format!("failed rewinding temp file: {err}")))?;
+        Ok(PreparedCatalogFile::Direct(f))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("online catalog extract task failed: {err}")))??;
+
+    let summary = match prepared {
+        PreparedCatalogFile::Direct(file) => import_knxprod_file_streaming(&state.db, file).await?,
+        PreparedCatalogFile::ExtractedNested(nested_guard, file) => {
+            let res = import_knxprod_file_streaming(&state.db, file).await?;
+            drop(nested_guard);
+            res
+        }
+    };
+    drop(guard);
     Ok(Json(summary))
 }
 
@@ -837,6 +1036,13 @@ pub async fn update_device(
         .map(str::parse::<IndividualAddress>)
         .transpose()?;
 
+    let app_override = req
+        .application_program_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
     let updated = state
         .db
         .update_device(
@@ -846,6 +1052,7 @@ pub async fn update_device(
                 name: req.name,
                 description: req.description,
                 product_ref_id: req.product_ref_id,
+                application_program_id: app_override,
             },
         )
         .await?

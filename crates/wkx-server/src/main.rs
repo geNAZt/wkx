@@ -180,7 +180,95 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_default();
 
             match ext.as_str() {
-                "knxprod" | "vd1" | "vd2" | "vd3" | "vd4" | "vd5" | "vd_" => {
+                "knxprod" => {
+                    let path_clone = path.clone();
+                    let (tx, rx) = tokio::sync::mpsc::channel::<wkx_db::CatalogStreamItem>(4);
+
+                    let parse_handle = tokio::task::spawn_blocking(
+                        move || -> anyhow::Result<(Vec<String>, Vec<String>)> {
+                            let file = std::fs::File::open(&path_clone)?;
+                            let mut prods_out = Vec::new();
+                            let mut apps_out = Vec::new();
+                            wkx_catalog::parse_knxprod_streaming(
+                                file,
+                                |master| {
+                                    tx.blocking_send(wkx_db::CatalogStreamItem::Master(master))
+                                        .map_err(|_| {
+                                            wkx_catalog::CatalogError::InvalidArchive(
+                                                "catalog import stream closed".to_string(),
+                                            )
+                                        })
+                                },
+                                |_hw, prods| {
+                                    for prod in &prods {
+                                        prods_out.push(format!(
+                                            "  Product: {} ({}) app={}",
+                                            prod.order_number,
+                                            prod.text,
+                                            prod.application_program_id.as_deref().unwrap_or("-")
+                                        ));
+                                    }
+                                    if prods.is_empty() {
+                                        return Ok(());
+                                    }
+                                    tx.blocking_send(wkx_db::CatalogStreamItem::Products(prods))
+                                        .map_err(|_| {
+                                            wkx_catalog::CatalogError::InvalidArchive(
+                                                "catalog import stream closed".to_string(),
+                                            )
+                                        })
+                                },
+                                |app| {
+                                    apps_out.push(format!(
+                                        "  Application: {} ({}) mask={} params={} com_objects={} has_dca_or_plugin={}",
+                                        app.id,
+                                        app.name,
+                                        app.mask_version,
+                                        app.parameters.len(),
+                                        app.com_objects.len(),
+                                        app.has_dca_or_plugin
+                                    ));
+                                    tx.blocking_send(wkx_db::CatalogStreamItem::Application(
+                                        Box::new(app),
+                                    ))
+                                    .map_err(|_| {
+                                        wkx_catalog::CatalogError::InvalidArchive(
+                                            "catalog import stream closed".to_string(),
+                                        )
+                                    })
+                                },
+                            )?;
+                            tx.blocking_send(wkx_db::CatalogStreamItem::Commit)
+                                .map_err(|_| {
+                                    anyhow::anyhow!("catalog import stream closed before commit")
+                                })?;
+                            Ok((prods_out, apps_out))
+                        },
+                    );
+
+                    let (db_res, parse_res) =
+                        tokio::join!(db.save_knxprod_stream(rx), parse_handle);
+                    let parse_result = parse_res?;
+                    let (summary, prod_lines, app_lines) = match (db_res, parse_result) {
+                        (Ok(s), Ok((pl, al))) => (s, pl, al),
+                        (Err(wkx_db::DbError::StreamAborted), Err(e)) => return Err(e),
+                        (Err(e), _) => return Err(e.into()),
+                        (Ok(_), Err(e)) => return Err(e),
+                    };
+
+                    print_catalog_import_summary("Imported .knxprod", &summary);
+                    for line in prod_lines {
+                        println!("{line}");
+                    }
+                    for line in app_lines {
+                        println!("{line}");
+                    }
+                    for warning in &summary.dca_or_plugin_warnings {
+                        println!("  WARNING (DCA/Plugin): {warning}");
+                    }
+                    Ok(())
+                }
+                "vd1" | "vd2" | "vd3" | "vd4" | "vd5" | "vd_" => {
                     let path_clone = path.clone();
                     let pw_clone = password.clone();
                     let archive = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -193,12 +281,7 @@ async fn main() -> anyhow::Result<()> {
                     .await??;
 
                     let summary = db.save_knxprod(&archive).await?;
-                    let label = if ext == "knxprod" {
-                        "Imported .knxprod"
-                    } else {
-                        "Imported .vd* catalog"
-                    };
-                    print_catalog_import_summary(label, &summary);
+                    print_catalog_import_summary("Imported .vd* catalog", &summary);
                     for prod in &archive.products {
                         println!(
                             "  Product: {} ({}) app={}",

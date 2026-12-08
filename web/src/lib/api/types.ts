@@ -42,6 +42,18 @@ export interface CatalogProduct {
   dca_plugin_reason: string | null;
 }
 
+export interface CatalogApplicationSummary {
+  id: string;
+  manufacturer_id: string;
+  name: string;
+  mask_version: string;
+  application_number: number | null;
+  application_version: number | null;
+  is_secure_enabled: boolean;
+  has_dca_or_plugin: boolean;
+  dca_plugin_reason: string | null;
+}
+
 export interface KnxProdImportSummary {
   manufacturers_imported: number;
   mask_versions_imported: number;

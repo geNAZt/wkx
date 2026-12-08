@@ -157,6 +157,7 @@ pub struct UpdateDeviceInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub product_ref_id: Option<String>,
+    pub application_program_id: Option<String>,
 }
 
 impl Database {
@@ -432,7 +433,8 @@ impl Database {
             "SELECT
                 d.id, d.project_id, d.line_id, d.knx_id, d.individual_address, d.name,
                 d.description, d.product_ref_id, d.hardware2program_ref_id,
-                p.application_program_id, d.serial_number,
+                COALESCE(d.application_program_id, p.application_program_id) AS application_program_id,
+                d.serial_number,
                 d.application_program_loaded, d.communication_part_loaded, d.parameters_loaded,
                 d.last_flashed_image_hash
              FROM devices d
@@ -453,7 +455,8 @@ impl Database {
             "SELECT
                 d.id, d.project_id, d.line_id, d.knx_id, d.individual_address, d.name,
                 d.description, d.product_ref_id, d.hardware2program_ref_id,
-                p.application_program_id, d.serial_number,
+                COALESCE(d.application_program_id, p.application_program_id) AS application_program_id,
+                d.serial_number,
                 d.application_program_loaded, d.communication_part_loaded, d.parameters_loaded,
                 d.last_flashed_image_hash
              FROM devices d
@@ -505,7 +508,7 @@ impl Database {
             .ok_or_else(|| DbError::NotFound(format!("device '{id}' missing after insert")))
     }
 
-    /// Updates mutable device metadata.
+    /// Updates mutable device metadata and optional application program version override.
     pub async fn update_device(
         &self,
         device_id: &str,
@@ -514,26 +517,76 @@ impl Database {
         let Some(existing) = self.get_device(device_id).await? else {
             return Ok(None);
         };
+        let existing_override: Option<String> =
+            sqlx::query_scalar("SELECT application_program_id FROM devices WHERE id = ?")
+                .bind(device_id)
+                .fetch_optional(self.pool())
+                .await?
+                .flatten();
+
         let pa = input
             .individual_address
             .map(|a| a.to_string())
             .unwrap_or(existing.individual_address);
         let name = input.name.clone().unwrap_or(existing.name);
         let description = input.description.clone().or(existing.description);
+        let product_changed = input
+            .product_ref_id
+            .as_deref()
+            .is_some_and(|p| existing.product_ref_id.as_deref() != Some(p));
         let product_ref_id = input.product_ref_id.clone().or(existing.product_ref_id);
 
-        sqlx::query(
-            "UPDATE devices
-             SET individual_address = ?, name = ?, description = ?, product_ref_id = ?
-             WHERE id = ?",
-        )
-        .bind(&pa)
-        .bind(&name)
-        .bind(&description)
-        .bind(&product_ref_id)
-        .bind(device_id)
-        .execute(self.pool())
-        .await?;
+        let (app_override, app_changed) = if let Some(ref app_id) = input.application_program_id {
+            let exists: Option<String> =
+                sqlx::query_scalar("SELECT id FROM catalog_applications WHERE id = ?")
+                    .bind(app_id)
+                    .fetch_optional(self.pool())
+                    .await?;
+            if exists.is_none() {
+                return Err(DbError::NotFound(format!(
+                    "catalog application '{app_id}' not found"
+                )));
+            }
+            let changed = existing.application_program_id.as_deref() != Some(app_id.as_str());
+            (Some(app_id.clone()), changed)
+        } else if product_changed {
+            (None, true)
+        } else {
+            (existing_override, false)
+        };
+
+        if app_changed {
+            sqlx::query(
+                "UPDATE devices
+                 SET individual_address = ?, name = ?, description = ?, product_ref_id = ?,
+                     application_program_id = ?, application_program_loaded = 0,
+                     parameters_loaded = 0, last_flashed_image_hash = NULL
+                 WHERE id = ?",
+            )
+            .bind(&pa)
+            .bind(&name)
+            .bind(&description)
+            .bind(&product_ref_id)
+            .bind(&app_override)
+            .bind(device_id)
+            .execute(self.pool())
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE devices
+                 SET individual_address = ?, name = ?, description = ?, product_ref_id = ?,
+                     application_program_id = ?
+                 WHERE id = ?",
+            )
+            .bind(&pa)
+            .bind(&name)
+            .bind(&description)
+            .bind(&product_ref_id)
+            .bind(&app_override)
+            .bind(device_id)
+            .execute(self.pool())
+            .await?;
+        }
 
         self.get_device(device_id).await
     }

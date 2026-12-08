@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Added streaming `.knxprod` parsing and SQLite persistence (`parse_knxprod_streaming` -> `save_knxprod_stream`) with disk-backed multipart/remote streaming up to 512 MiB so large (>40 MiB) catalog packages import cleanly without excessive memory usage.
+- Added device application program version switching (`devices.application_program_id` override migration, `GET /api/v1/catalog/applications`, `PATCH /api/v1/devices/{id}` support, and a grouped searchable **Switch version** modal in the Device Inspector).
+
 ## 0.2.0
 
 - Added support for importing legacy ETS2/ETS3 `.vd1`–`.vd5` and `.vd_` (`EX-IM`) product database files across `wkx-catalog`, `wkx-server` (REST API & CLI `import`/`compile`), and the Web UI Import Wizard, including automatic ZipCrypto decryption (`Orleander`, `Felidae`, or user-supplied password), CP1252/UTF-8 decoding, `s19_block` segments and `<LoadProcedures>` synthesis, bitfield parameter packing, and conditional `<Dynamic>` evaluation.

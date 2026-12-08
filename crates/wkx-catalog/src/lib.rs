@@ -10,7 +10,7 @@ mod xml_util;
 
 pub use error::CatalogError;
 pub use etsapp::{EtsAppManifest, matches_application_program, parse_etsapp};
-pub use knxprod::{index_hardware_programs, parse_knxprod};
+pub use knxprod::{index_hardware_programs, parse_knxprod, parse_knxprod_streaming};
 pub use knxproj::{parse_ets_project_dir, parse_ets_project_store, parse_knxproj};
 pub use knxproj_export::{
     ExportArea, ExportComObject, ExportComObjectFlags, ExportComObjectLink, ExportDevice,

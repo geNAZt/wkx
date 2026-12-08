@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::str::FromStr;
 
 pub use catalog_repo::{
-    CatalogProductRow, KnxProdImportSummary, KnxProjImportSummary, MasterDatapointTypeRow,
-    MasterManufacturerRow, ProjectSummary,
+    CatalogApplicationSummary, CatalogProductRow, CatalogStreamItem, KnxProdImportSummary,
+    KnxProjImportSummary, MasterDatapointTypeRow, MasterManufacturerRow, ProjectSummary,
 };
 pub use dca_repo::{DcaAppRecord, DeviceBinaryDataSummary};
 pub use project_repo::{
@@ -77,6 +77,15 @@ impl MigrationSource<'static> for EmbeddedMigrations {
                     Cow::Borrowed(include_str!("../migrations/0006_dca_apps.sql")),
                     false,
                 ),
+                Migration::new(
+                    7,
+                    Cow::Borrowed("device_application_override"),
+                    MigrationType::Simple,
+                    Cow::Borrowed(include_str!(
+                        "../migrations/0007_device_application_override.sql"
+                    )),
+                    false,
+                ),
             ])
         })
     }
@@ -96,6 +105,9 @@ pub enum DbError {
 
     #[error("record not found: {0}")]
     NotFound(String),
+
+    #[error("catalog import stream aborted before commit")]
+    StreamAborted,
 }
 
 /// Embedded SQLite database pool with automatic forward-only migrations.
@@ -827,5 +839,142 @@ mod tests {
                 .expect("delete binary data")
         );
         assert!(db.delete_dca_app("M0083-A0158").await.expect("delete dca"));
+    }
+
+    #[tokio::test]
+    async fn streaming_catalog_and_application_version_switch_work() {
+        let db = Database::connect("sqlite::memory:").await.expect("connect");
+
+        let make_app = |id: &str, name: &str, ver: u32| wkx_catalog::ApplicationProgramRecord {
+            id: id.to_string(),
+            manufacturer_id: "M-0083".to_string(),
+            name: name.to_string(),
+            application_number: Some(10),
+            application_version: Some(ver),
+            program_type: None,
+            mask_version: wkx_knx::MaskVersion::new(0x07B0),
+            load_procedure_style: None,
+            is_secure_enabled: false,
+            has_dca_or_plugin: false,
+            dca_plugin_reason: None,
+            segments: Vec::new(),
+            parameter_types: Vec::new(),
+            parameters: Vec::new(),
+            parameter_refs: Vec::new(),
+            com_objects: Vec::new(),
+            com_object_refs: Vec::new(),
+            raw_dynamic_xml: None,
+            raw_load_procedures_xml: None,
+        };
+
+        let prod = wkx_catalog::ProductRecord {
+            id: "M-0083_H-1_P-SW".to_string(),
+            hardware_id: "M-0083_H-1".to_string(),
+            manufacturer_id: "M-0083".to_string(),
+            text: "Switch".to_string(),
+            order_number: "SW-1".to_string(),
+            default_language: None,
+            application_program_id: Some("M-0083_A-000A-10-0001".to_string()),
+        };
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(CatalogStreamItem::Products(vec![prod]))
+            .await
+            .expect("send prods");
+        tx.send(CatalogStreamItem::Application(Box::new(make_app(
+            "M-0083_A-000A-10-0001",
+            "Switch App v1",
+            16,
+        ))))
+        .await
+        .expect("send app1");
+        tx.send(CatalogStreamItem::Application(Box::new(make_app(
+            "M-0083_A-000A-20-0002",
+            "Switch App v2",
+            32,
+        ))))
+        .await
+        .expect("send app2");
+        tx.send(CatalogStreamItem::Commit).await.expect("commit");
+        drop(tx);
+
+        let summary = db.save_knxprod_stream(rx).await.expect("save stream");
+        assert_eq!(summary.products_imported, 1);
+        assert_eq!(summary.applications_imported, 2);
+
+        let apps = db
+            .list_catalog_applications(Some("M-0083"), Some(10))
+            .await
+            .expect("list apps");
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].id, "M-0083_A-000A-20-0002");
+
+        let proj = db.create_project("Version Test").await.expect("proj");
+        let line = db.ensure_area_and_line(proj.id, 1, 1).await.expect("line");
+        let dev = db
+            .create_device(
+                proj.id,
+                &CreateDeviceInput {
+                    line_id: line.id,
+                    individual_address: wkx_knx::IndividualAddress::new(1, 1, 2).expect("pa"),
+                    name: "Switch".to_string(),
+                    description: None,
+                    product_ref_id: Some("M-0083_H-1_P-SW".to_string()),
+                    hardware2program_ref_id: None,
+                },
+            )
+            .await
+            .expect("create dev");
+        assert_eq!(
+            dev.application_program_id.as_deref(),
+            Some("M-0083_A-000A-10-0001")
+        );
+
+        let schema = wkx_compiler::evaluate_dynamic(
+            &make_app("M-0083_A-000A-10-0001", "Switch App v1", 16),
+            &std::collections::HashMap::new(),
+        )
+        .expect("eval");
+        let image = wkx_compiler::compile_memory_image(
+            &make_app("M-0083_A-000A-10-0001", "Switch App v1", 16),
+            &schema,
+            &[],
+            &std::collections::HashMap::new(),
+        )
+        .expect("compile");
+        db.set_device_last_flashed_image(&dev.id, &image)
+            .await
+            .expect("mark commissioned");
+
+        let switched = db
+            .update_device(
+                &dev.id,
+                &UpdateDeviceInput {
+                    application_program_id: Some("M-0083_A-000A-20-0002".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update")
+            .expect("device exists");
+        assert_eq!(
+            switched.application_program_id.as_deref(),
+            Some("M-0083_A-000A-20-0002")
+        );
+        assert!(!switched.application_program_loaded);
+        assert!(!switched.parameters_loaded);
+        assert_eq!(switched.last_flashed_image_hash, None);
+
+        let missing = db
+            .update_device(
+                &dev.id,
+                &UpdateDeviceInput {
+                    application_program_id: Some("M-0083_A-DOES-NOT-EXIST".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("unknown app should fail");
+        assert!(matches!(missing, DbError::NotFound(_)));
     }
 }

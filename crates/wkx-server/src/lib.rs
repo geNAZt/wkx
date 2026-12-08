@@ -23,7 +23,7 @@ use wkx_knx::BusTelegram;
 
 use crate::ws::WsEvent;
 
-const IMPORT_BODY_LIMIT_BYTES: usize = 150 * 1024 * 1024;
+const IMPORT_BODY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_GROUP_HISTORY_PER_GA: usize = 100;
 
 /// Recorded KNX GroupValue event (write, response, or read) for live values and history.
@@ -172,6 +172,7 @@ pub fn build_router(state: AppState) -> Router {
             post(diagnostics::unload_bus_device),
         )
         .route("/catalog/products", get(api::list_catalog_products))
+        .route("/catalog/applications", get(api::list_catalog_applications))
         .route("/catalog/online", get(api::search_online_catalog))
         .route("/catalog/online/import", post(api::import_online_catalog))
         .route("/dca", get(dca::list_dca_apps))
@@ -914,5 +915,136 @@ mod tests {
         assert_eq!(parsed.group_addresses.len(), 1);
         assert_eq!(parsed.group_addresses[0].address.to_string(), "1/0/1");
         assert_eq!(parsed.devices[0].com_object_links.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn catalog_applications_and_device_app_version_switch() {
+        let state = test_state().await;
+
+        let make_app = |id: &str, name: &str, ver: u32| wkx_catalog::ApplicationProgramRecord {
+            id: id.to_string(),
+            manufacturer_id: "M-00FA".to_string(),
+            name: name.to_string(),
+            application_number: Some(42),
+            application_version: Some(ver),
+            program_type: None,
+            mask_version: wkx_knx::MaskVersion::new(0x07B0),
+            load_procedure_style: None,
+            is_secure_enabled: false,
+            has_dca_or_plugin: false,
+            dca_plugin_reason: None,
+            segments: Vec::new(),
+            parameter_types: Vec::new(),
+            parameters: Vec::new(),
+            parameter_refs: Vec::new(),
+            com_objects: Vec::new(),
+            com_object_refs: Vec::new(),
+            raw_dynamic_xml: None,
+            raw_load_procedures_xml: None,
+        };
+
+        let archive = wkx_catalog::KnxProdArchive {
+            master_data: None,
+            hardware: Vec::new(),
+            products: vec![wkx_catalog::ProductRecord {
+                id: "M-00FA_H-1_P-1".to_string(),
+                hardware_id: "M-00FA_H-1".to_string(),
+                manufacturer_id: "M-00FA".to_string(),
+                text: "Demo Switch".to_string(),
+                order_number: "DS-1".to_string(),
+                default_language: None,
+                application_program_id: Some("M-00FA_A-002A-10-0001".to_string()),
+            }],
+            applications: vec![
+                make_app("M-00FA_A-002A-10-0001", "Demo App v1.0", 16),
+                make_app("M-00FA_A-002A-20-0002", "Demo App v2.0", 32),
+            ],
+        };
+        state.db.save_knxprod(&archive).await.expect("save catalog");
+
+        let proj = state
+            .db
+            .create_project("App Switch Proj")
+            .await
+            .expect("create proj");
+        let line = state
+            .db
+            .ensure_area_and_line(proj.id, 1, 1)
+            .await
+            .expect("line");
+        let dev = state
+            .db
+            .create_device(
+                proj.id,
+                &wkx_db::CreateDeviceInput {
+                    line_id: line.id,
+                    individual_address: wkx_knx::IndividualAddress::new(1, 1, 9).expect("pa"),
+                    name: "Switch".to_string(),
+                    description: None,
+                    product_ref_id: Some("M-00FA_H-1_P-1".to_string()),
+                    hardware2program_ref_id: None,
+                },
+            )
+            .await
+            .expect("create dev");
+
+        let app = build_router(state);
+
+        let apps_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(
+                        "/api/v1/catalog/applications?manufacturer_id=M-00FA&application_number=42",
+                    )
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(apps_resp.status(), StatusCode::OK);
+        let apps_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(apps_resp.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        assert_eq!(apps_json.as_array().expect("arr").len(), 2);
+        assert_eq!(apps_json[0]["id"], "M-00FA_A-002A-20-0002");
+
+        let patch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/devices/{}", dev.id))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"application_program_id":"M-00FA_A-002A-20-0002"}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+
+        let schema_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/devices/{}/schema", dev.id))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(schema_resp.status(), StatusCode::OK);
+        let schema_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(schema_resp.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        assert_eq!(schema_json["application_id"], "M-00FA_A-002A-20-0002");
+        assert_eq!(schema_json["application_name"], "Demo App v2.0");
     }
 }

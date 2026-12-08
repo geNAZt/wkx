@@ -1,6 +1,7 @@
 import type {
   ApiErrorBody,
   BusMonitorStatus,
+  CatalogApplicationSummary,
   CatalogProduct,
   ComObjectFlags,
   CommissioningJob,
@@ -120,6 +121,23 @@ export function listCatalogProducts(): Promise<CatalogProduct[]> {
   return requestJson<CatalogProduct[]>('/api/v1/catalog/products');
 }
 
+export function listCatalogApplications(opts?: {
+  manufacturer_id?: string;
+  application_number?: number;
+}): Promise<CatalogApplicationSummary[]> {
+  const params = new URLSearchParams();
+  if (opts?.manufacturer_id && opts.manufacturer_id.trim().length > 0) {
+    params.set('manufacturer_id', opts.manufacturer_id.trim());
+  }
+  if (opts?.application_number !== undefined) {
+    params.set('application_number', String(opts.application_number));
+  }
+  const qs = params.toString();
+  return requestJson<CatalogApplicationSummary[]>(
+    `/api/v1/catalog/applications${qs ? `?${qs}` : ''}`,
+  );
+}
+
 export function searchOnlineCatalog(opts?: {
   q?: string;
   source?: string;
@@ -232,6 +250,25 @@ export function createDevice(
     method: 'POST',
     body: JSON.stringify(input),
   });
+}
+
+export function updateDevice(
+  deviceId: string,
+  input: {
+    individual_address?: string;
+    name?: string;
+    description?: string;
+    product_ref_id?: string;
+    application_program_id?: string;
+  },
+): Promise<DeviceRecord> {
+  return requestJson<DeviceRecord>(
+    `/api/v1/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export async function deleteDevice(deviceId: string): Promise<void> {

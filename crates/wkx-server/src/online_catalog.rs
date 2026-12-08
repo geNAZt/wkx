@@ -1,18 +1,20 @@
 use std::collections::{BTreeSet, HashMap};
-use std::io::{Cursor, Read};
+use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 use wkx_catalog::KnxProdArchive;
 
+use crate::api::{TempFileGuard, create_temp_import_file};
 use crate::error::ApiError;
 
 const MDT_CATALOG_URL: &str = "https://www.mdt.de/en/for-professionals/downloads/ets-product-data";
 const OPENKNX_REPOS_URL: &str =
     "https://api.github.com/orgs/OpenKNX/repos?per_page=100&sort=updated";
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 
 /// A single entry in the online KNX product catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -430,12 +432,12 @@ fn decode_html_entities(input: &str) -> String {
         .replace("&szlig;", "ß")
 }
 
-/// Validates and downloads a `.knxprod` archive (or ZIP bundle containing one) from `url`,
-/// resolving GitHub `/releases/latest` endpoints automatically.
-pub async fn download_and_parse_knxprod(
+/// Validates and streams a `.knxprod` archive (or ZIP bundle containing one) from `url`
+/// to a temporary file on disk.
+pub(crate) async fn download_to_temp_file(
     client: &reqwest::Client,
     url: &str,
-) -> Result<KnxProdArchive, ApiError> {
+) -> Result<TempFileGuard, ApiError> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
         return Err(ApiError::bad_request(
@@ -445,7 +447,7 @@ pub async fn download_and_parse_knxprod(
 
     let resolved_url = resolve_download_url(client, trimmed).await?;
 
-    let resp =
+    let mut resp =
         client.get(&resolved_url).send().await.map_err(|err| {
             ApiError::bad_gateway(format!("failed fetching '{resolved_url}': {err}"))
         })?;
@@ -465,21 +467,45 @@ pub async fn download_and_parse_knxprod(
         )));
     }
 
-    let bytes = resp
-        .bytes()
+    let (guard, mut file) = create_temp_import_file("wkx_online_catalog").await?;
+    let mut total: usize = 0;
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|err| ApiError::bad_gateway(format!("failed reading response body: {err}")))?;
-    if bytes.len() > MAX_DOWNLOAD_BYTES {
-        return Err(ApiError::bad_request(format!(
-            "remote archive exceeds {} MiB limit",
-            MAX_DOWNLOAD_BYTES / (1024 * 1024)
-        )));
+        .map_err(|err| ApiError::bad_gateway(format!("failed reading response body: {err}")))?
+    {
+        total = total.saturating_add(chunk.len());
+        if total > MAX_DOWNLOAD_BYTES {
+            return Err(ApiError::bad_request(format!(
+                "remote archive exceeds {} MiB limit",
+                MAX_DOWNLOAD_BYTES / (1024 * 1024)
+            )));
+        }
+        file.write_all(&chunk).await.map_err(|err| {
+            ApiError::internal(format!(
+                "failed writing downloaded archive to temp file: {err}"
+            ))
+        })?;
     }
+    file.flush().await.map_err(|err| {
+        ApiError::internal(format!("failed flushing downloaded temp file: {err}"))
+    })?;
+    Ok(guard)
+}
 
-    let data = bytes.to_vec();
-    tokio::task::spawn_blocking(move || parse_knxprod_or_bundle(data))
+/// Validates and downloads a `.knxprod` archive (or ZIP bundle containing one) from `url`,
+/// resolving GitHub `/releases/latest` endpoints automatically.
+pub async fn download_and_parse_knxprod(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<KnxProdArchive, ApiError> {
+    let guard = download_to_temp_file(client, url).await?;
+    let path = guard.0.clone();
+    let archive = tokio::task::spawn_blocking(move || parse_knxprod_or_bundle_file(&path))
         .await
-        .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))?
+        .map_err(|err| ApiError::internal(format!("catalog parser task failed: {err}")))??;
+    drop(guard);
+    Ok(archive)
 }
 
 async fn resolve_download_url(client: &reqwest::Client, url: &str) -> Result<String, ApiError> {
@@ -523,11 +549,15 @@ async fn resolve_download_url(client: &reqwest::Client, url: &str) -> Result<Str
     Ok(url.to_string())
 }
 
-fn parse_knxprod_or_bundle(bytes: Vec<u8>) -> Result<KnxProdArchive, ApiError> {
-    match wkx_catalog::parse_knxprod(Cursor::new(&bytes)) {
+fn parse_knxprod_or_bundle_file(path: &std::path::Path) -> Result<KnxProdArchive, ApiError> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| ApiError::internal(format!("failed opening temp file: {err}")))?;
+    match wkx_catalog::parse_knxprod(&mut file) {
         Ok(archive) => Ok(archive),
         Err(direct_err) => {
-            if let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(&bytes)) {
+            file.seek(SeekFrom::Start(0))
+                .map_err(|err| ApiError::internal(format!("failed rewinding temp file: {err}")))?;
+            if let Ok(mut zip) = zip::ZipArchive::new(file) {
                 for i in 0..zip.len() {
                     let mut entry = zip.by_index(i).map_err(|err| {
                         ApiError::bad_request(format!("failed reading downloaded zip entry: {err}"))
@@ -542,7 +572,7 @@ fn parse_knxprod_or_bundle(bytes: Vec<u8>) -> Result<KnxProdArchive, ApiError> {
                                 "failed extracting nested .knxprod: {err}"
                             ))
                         })?;
-                        return wkx_catalog::parse_knxprod(Cursor::new(inner))
+                        return wkx_catalog::parse_knxprod(std::io::Cursor::new(inner))
                             .map_err(ApiError::from);
                     }
                 }

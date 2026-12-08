@@ -9,11 +9,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 wkx-catalog = { path = "../wkx-catalog" }
 wkx-compiler = { path = "../wkx-compiler" }
 wkx-knx = { path = "../wkx-knx" }
 
 [dev-dependencies]
-tokio = { workspace = true }
 zip = { workspace = true }

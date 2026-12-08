@@ -49,6 +49,29 @@ pub struct CatalogProductRow {
     pub dca_plugin_reason: Option<String>,
 }
 
+/// Summary metadata for an installed catalog application (without `definition_json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogApplicationSummary {
+    pub id: String,
+    pub manufacturer_id: String,
+    pub name: String,
+    pub mask_version: String,
+    pub application_number: Option<i64>,
+    pub application_version: Option<i64>,
+    pub is_secure_enabled: bool,
+    pub has_dca_or_plugin: bool,
+    pub dca_plugin_reason: Option<String>,
+}
+
+/// Incremental unit emitted by a streaming `.knxprod` parser into [`Database::save_knxprod_stream`].
+#[derive(Debug)]
+pub enum CatalogStreamItem {
+    Master(MasterData),
+    Products(Vec<ProductRecord>),
+    Application(Box<ApplicationProgramRecord>),
+    Commit,
+}
+
 /// Master manufacturer row.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MasterManufacturerRow {
@@ -113,6 +136,61 @@ impl Database {
             datapoint_types_imported: dpt_count,
             products_imported: archive.products.len(),
             applications_imported: archive.applications.len(),
+            dca_or_plugin_warnings: warnings,
+        })
+    }
+
+    /// Persists a stream of parsed `.knxprod` items inside a single SQLite transaction.
+    pub async fn save_knxprod_stream(
+        &self,
+        mut rx: tokio::sync::mpsc::Receiver<CatalogStreamItem>,
+    ) -> Result<KnxProdImportSummary, DbError> {
+        let mut tx = self.pool().begin().await?;
+        let mut mfr_count = 0usize;
+        let mut mv_count = 0usize;
+        let mut dpt_count = 0usize;
+        let mut products_count = 0usize;
+        let mut applications_count = 0usize;
+        let mut warnings = Vec::new();
+        let mut committed = false;
+
+        while let Some(item) = rx.recv().await {
+            match item {
+                CatalogStreamItem::Master(master) => {
+                    let (m, mv, d) = save_master_data_tx(&mut tx, &master).await?;
+                    mfr_count += m;
+                    mv_count += mv;
+                    dpt_count += d;
+                }
+                CatalogStreamItem::Products(products) => {
+                    products_count += products.len();
+                    let w = save_catalog_items_tx(&mut tx, &products, &[]).await?;
+                    warnings.extend(w);
+                }
+                CatalogStreamItem::Application(app) => {
+                    applications_count += 1;
+                    let w = save_catalog_items_tx(&mut tx, &[], std::slice::from_ref(app.as_ref()))
+                        .await?;
+                    warnings.extend(w);
+                }
+                CatalogStreamItem::Commit => {
+                    tx.commit().await?;
+                    committed = true;
+                    break;
+                }
+            }
+        }
+
+        if !committed {
+            return Err(DbError::StreamAborted);
+        }
+
+        Ok(KnxProdImportSummary {
+            manufacturers_imported: mfr_count,
+            mask_versions_imported: mv_count,
+            datapoint_types_imported: dpt_count,
+            products_imported: products_count,
+            applications_imported: applications_count,
             dca_or_plugin_warnings: warnings,
         })
     }
@@ -362,6 +440,55 @@ impl Database {
         .await?;
 
         rows.into_iter().map(map_catalog_product_row).collect()
+    }
+
+    /// Lists installed catalog applications, optionally filtered by manufacturer and application number.
+    pub async fn list_catalog_applications(
+        &self,
+        manufacturer_id: Option<&str>,
+        application_number: Option<i64>,
+    ) -> Result<Vec<CatalogApplicationSummary>, DbError> {
+        let mfr = manufacturer_id.map(str::trim).filter(|s| !s.is_empty());
+        let rows = sqlx::query(
+            "SELECT
+                id,
+                manufacturer_id,
+                name,
+                mask_version,
+                application_number,
+                application_version,
+                is_secure_enabled,
+                has_dca_or_plugin,
+                dca_plugin_reason
+             FROM catalog_applications
+             WHERE (? IS NULL OR UPPER(manufacturer_id) = UPPER(?))
+               AND (? IS NULL OR application_number = ?)
+             ORDER BY manufacturer_id, application_number, application_version DESC, id",
+        )
+        .bind(mfr)
+        .bind(mfr)
+        .bind(application_number)
+        .bind(application_number)
+        .fetch_all(self.pool())
+        .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                let is_sec: i64 = row.try_get("is_secure_enabled")?;
+                let has_dca: i64 = row.try_get("has_dca_or_plugin")?;
+                Ok(CatalogApplicationSummary {
+                    id: row.try_get("id")?,
+                    manufacturer_id: row.try_get("manufacturer_id")?,
+                    name: row.try_get("name")?,
+                    mask_version: row.try_get("mask_version")?,
+                    application_number: row.try_get("application_number")?,
+                    application_version: row.try_get("application_version")?,
+                    is_secure_enabled: is_sec != 0,
+                    has_dca_or_plugin: has_dca != 0,
+                    dca_plugin_reason: row.try_get("dca_plugin_reason")?,
+                })
+            })
+            .collect()
     }
 
     /// Finds the best matching catalog product for live device properties read over KNX.
